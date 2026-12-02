@@ -266,10 +266,14 @@ public class GOPACSRedispatchHandler {
 
     // The API call already filters by type/state, but re-check defensively in case
     // GOPACS ever returns extras so downstream logic can rely on the invariant.
+    // GOPACS keeps listing announcements as open after their problem period has ended, while its
+    // effectivity endpoint rejects them with HTTP 400 MSG_PROBLEM_NOT_OPEN, so drop those here.
+    long now = timerService.getCurrentTimeMillis();
     List<AnnouncementDto> relevant =
         announcements.stream()
             .filter(a -> ANNOUNCEMENT_TYPE_CONGESTIONMANAGEMENT.equals(a.getType()))
             .filter(a -> ANNOUNCEMENT_STATE_OPEN.equals(a.getAnnouncementState()))
+            .filter(a -> !hasProblemPeriodEnded(a, now))
             .toList();
 
     if (relevant.isEmpty()) {
@@ -365,6 +369,14 @@ public class GOPACSRedispatchHandler {
     LOG.fine("Redispatch poll completed for EAN: " + contractedEAN);
   }
 
+  private static boolean hasProblemPeriodEnded(AnnouncementDto announcement, long now) {
+    Long end =
+        announcement.getProblemPeriod() != null
+            ? announcement.getProblemPeriod().getEndTime()
+            : null;
+    return end != null && end <= now;
+  }
+
   /**
    * Returns the fetched announcements, an empty list if the API confirms there are none, or {@code
    * null} if the fetch itself failed (HTTP error / exception). The caller uses the null sentinel to
@@ -379,7 +391,11 @@ public class GOPACSRedispatchHandler {
         LOG.fine("GOPACS announcements found: " + body);
         return objectMapper.readValue(body, new TypeReference<>() {});
       }
-      LOG.warning("Failed to fetch announcements: HTTP " + response.getStatus());
+      LOG.warning(
+          "Failed to fetch announcements: HTTP "
+              + response.getStatus()
+              + ": "
+              + response.readEntity(String.class));
       return null;
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error fetching announcements for EAN: " + contractedEAN, e);
@@ -419,7 +435,9 @@ public class GOPACSRedispatchHandler {
             "Failed to fetch EAN effectivity for announcement "
                 + announcementId
                 + ": HTTP "
-                + response.getStatus());
+                + response.getStatus()
+                + ": "
+                + response.readEntity(String.class));
       }
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error checking EAN effectivity for announcement " + announcementId, e);
