@@ -239,8 +239,7 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
     }
 
     DecodedPublication decoded = decodePublication(document);
-    List<ValueDatapoint<?>> predictedDatapoints = decoded.values();
-    if (predictedDatapoints.isEmpty()) {
+    if (decoded.values().isEmpty()) {
       linkedAttributesForZone.forEach(
           entry ->
               LOG.warning(
@@ -257,7 +256,8 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
           AttributeRef attributeRef = entry.getKey();
           Attribute attribute = entry.getValue();
           LOG.fine("Updating pricing information data for attribute " + attribute.getName());
-          List<ValueDatapoint<?>> updates = new ArrayList<>(predictedDatapoints);
+          List<ValueDatapoint<?>> updates =
+              decoded.pricesFor(agent.getAgentLink(attribute).getPriceUnit());
           if (!decoded.gaps().isEmpty()) {
             long nowMillis = timerService.getCurrentTimeMillis();
             // Gaps have no declared resolution. Invalidate existing timestamps without inventing a
@@ -461,11 +461,11 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
   }
 
   protected List<ValueDatapoint<?>> buildPredictedDatapoints(PublicationMarketDocument document) {
-    return decodePublication(document).values();
+    return new ArrayList<>(decodePublication(document).values());
   }
 
   private DecodedPublication decodePublication(PublicationMarketDocument document) {
-    List<ValueDatapoint<?>> values = new ArrayList<>();
+    List<ValueDatapoint<BigDecimal>> values = new ArrayList<>();
     List<TimeRange> coverage = new ArrayList<>();
     boolean complete = true;
     long nowMillis = timerService.getCurrentTimeMillis();
@@ -474,6 +474,14 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
     }
 
     for (PublicationMarketDocument.TimeSeries timeSeries : document.getTimeSeries()) {
+      String sourceUnit = timeSeries.getPriceMeasureUnit();
+      if (!"MWH".equals(sourceUnit)) {
+        LOG.warning(
+            "Skipping ENTSO-E time series with unsupported price unit: '" + sourceUnit + "'");
+        complete = false;
+        continue;
+      }
+
       String curveType = timeSeries.getCurveType();
       if (!"A01".equals(curveType) && !"A03".equals(curveType)) {
         LOG.warning(
@@ -574,7 +582,21 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
 
   private record TimeRange(long start, long end) {}
 
-  private record DecodedPublication(List<ValueDatapoint<?>> values, List<TimeRange> gaps) {}
+  private record DecodedPublication(List<ValueDatapoint<BigDecimal>> values, List<TimeRange> gaps) {
+    private List<ValueDatapoint<?>> pricesFor(EntsoeAgentLink.PriceUnit unit) {
+      if (unit == EntsoeAgentLink.PriceUnit.MWH) {
+        return new ArrayList<>(values);
+      }
+      List<ValueDatapoint<?>> prices = new ArrayList<>(values.size());
+      for (ValueDatapoint<BigDecimal> point : values) {
+        BigDecimal perMWh = point.getValue();
+        prices.add(
+            new ValueDatapoint<>(
+                point.getTimestamp(), perMWh == null ? null : perMWh.movePointLeft(3)));
+      }
+      return prices;
+    }
+  }
 
   private List<TimeRange> findPeriodGaps(List<TimeRange> coverage) {
     List<TimeRange> gaps = new ArrayList<>();
@@ -626,7 +648,7 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
       Instant end,
       Duration resolution,
       long nowMillis,
-      List<ValueDatapoint<?>> values) {
+      List<? super ValueDatapoint<BigDecimal>> values) {
     // Expand unavailable blocks as nulls too, replacing any previously stored prices.
     for (int i = 0; i < points.size(); i++) {
       PublicationMarketDocument.Point point = points.get(i);

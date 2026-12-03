@@ -135,7 +135,7 @@ Add the [ENTSO-E extension](https://github.com/openremote/extensions/tree/main/e
    - Follow the [ENTSO-E documentation](https://github.com/openremote/extensions/blob/main/entsoe/README.md) to connect the EPEX spot prices to a custom attribute (e.g. `nlPrices`) added to the `Entsoe agent`
 
 3. Link EPEX spot prices to EMS:
-   - Link the `nlPrices` attribute forecast of the **Entsoe agent** to the `tariffImport` of the `Ems Energy Optimisation Asset` using a custom Groovy rule. Don't forget to make the conversion from €/MWh to €/kWh. OpenRemote currently does not provide built-in functionality for linking/summing forecasts.
+   - For prices published in EUR, select **kWh** on the ENTSO-E agent link to store the forecast in €/kWh. Link the `nlPrices` forecast to `tariffImport` of the `Ems Energy Optimisation Asset` using a custom Groovy rule. If the link uses the default **MWh**, divide the prices by 1,000 in the rule. Remove that division when switching the source to **kWh**.
    - Repeat the above step for the `tariffExport` of the `Ems Energy Optimisation Asset`, and additionally multiply the forecast prices with -1.
 
 ### 7) Select Optimization method
