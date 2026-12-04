@@ -57,12 +57,20 @@ public class PublicationMarketDocument {
   @XmlAccessorType(XmlAccessType.FIELD)
   public static class TimeSeries {
 
+    // A44 day-ahead prices are published per MWh, including when the unit is omitted.
+    @XmlElement(name = "price_Measure_Unit.name", namespace = NS)
+    private String priceMeasureUnit = "MWH";
+
     // ENTSO-E time series guide section 2: an omitted curve type defaults to A01.
     @XmlElement(name = "curveType", namespace = NS)
     private String curveType = "A01";
 
     @XmlElement(name = "Period", namespace = NS)
     private List<Period> periods;
+
+    public String getPriceMeasureUnit() {
+      return priceMeasureUnit;
+    }
 
     public String getCurveType() {
       return curveType;
