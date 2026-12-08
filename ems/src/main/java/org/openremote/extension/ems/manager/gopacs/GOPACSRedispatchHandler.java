@@ -93,6 +93,9 @@ public class GOPACSRedispatchHandler {
 
   private static final int MAX_RECORDED_ANNOUNCEMENT_IDS = 10_000;
 
+  /** GOPACS error bodies are short; anything longer is cut off in the log. */
+  private static final int MAX_ERROR_BODY_LENGTH = 500;
+
   private ScheduledFuture<?> pollingFuture;
   private String lastProcessedAnnouncementId;
   // Bounded LRU set so a long-running handler does not accumulate every announcement ID it has ever
@@ -391,11 +394,7 @@ public class GOPACSRedispatchHandler {
         LOG.fine("GOPACS announcements found: " + body);
         return objectMapper.readValue(body, new TypeReference<>() {});
       }
-      LOG.warning(
-          "Failed to fetch announcements: HTTP "
-              + response.getStatus()
-              + ": "
-              + response.readEntity(String.class));
+      LOG.warning("Failed to fetch announcements: " + describeError(response));
       return null;
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error fetching announcements for EAN: " + contractedEAN, e);
@@ -434,15 +433,36 @@ public class GOPACSRedispatchHandler {
         LOG.warning(
             "Failed to fetch EAN effectivity for announcement "
                 + announcementId
-                + ": HTTP "
-                + response.getStatus()
                 + ": "
-                + response.readEntity(String.class));
+                + describeError(response));
       }
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error checking EAN effectivity for announcement " + announcementId, e);
     }
     return null;
+  }
+
+  /**
+   * The HTTP status and the start of the error body GOPACS sent. The body is left out when it is
+   * empty or cannot be read, so the status is always logged.
+   */
+  static String describeError(Response response) {
+    String body = null;
+    try {
+      body = response.readEntity(String.class);
+    } catch (RuntimeException ignored) {
+      // No entity stream or already consumed: the status alone has to do.
+    }
+    if (body == null || body.isBlank()) {
+      return "HTTP " + response.getStatus();
+    }
+    body = body.strip();
+    return "HTTP "
+        + response.getStatus()
+        + ": "
+        + (body.length() > MAX_ERROR_BODY_LENGTH
+            ? body.substring(0, MAX_ERROR_BODY_LENGTH) + "..."
+            : body);
   }
 
   protected void updateAnnouncementAttributes(

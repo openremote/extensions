@@ -29,6 +29,8 @@ import org.openremote.model.Container
 import org.openremote.model.util.ValueUtil
 import spock.lang.Specification
 
+import jakarta.ws.rs.core.Response
+
 import java.util.concurrent.ScheduledExecutorService
 
 /**
@@ -86,6 +88,28 @@ class GOPACSRedispatchHandlerTest extends Specification {
 
     then:
     handler.checkedIds == ["ongoing"]
+  }
+
+  def "logs the HTTP status when the error body cannot be read"() {
+    given: "a 503 without an entity stream, where RESTEasy throws on readEntity"
+    def response = Stub(Response) {
+      getStatus() >> 503
+      readEntity(String) >> { throw new IllegalStateException("no entity stream") }
+    }
+
+    expect:
+    GOPACSRedispatchHandler.describeError(response) == "HTTP 503"
+  }
+
+  def "logs the HTTP status with the start of the error body"() {
+    given:
+    def response = Stub(Response) {
+      getStatus() >> 400
+      readEntity(String) >> " " + "x" * 600 + "\n"
+    }
+
+    expect:
+    GOPACSRedispatchHandler.describeError(response) == "HTTP 400: " + "x" * 500 + "..."
   }
 
   static AnnouncementDto announcement(String id, long problemEnd) {
