@@ -275,7 +275,7 @@ sequenceDiagram
     end
     Op->>D: Change gopacsOrderPrice
     D->>API: PUT /gopacs/{portfolio}/orders/{reference}
-    G->>D: announcement closes or changes
+    Op->>D: Toggle gopacsCancelOrders
     D->>API: DELETE /gopacs/{portfolio}/orders/{reference}
 ```
 
@@ -337,11 +337,12 @@ left alone. Every poll replaces again what it refreshed and finds at another pri
 `PENDING` when the price changed, or whose replace failed, gets the new price once it is `SUBMITTED`. Orders the
 operator asked to cancel keep their price.
 
-Open orders are canceled when their announcement closes or is replaced by another, or when the operator sets
-`gopacsCancelOrders`. A failed cancel is retried after every poll that refreshes the order, until the cancel succeeds or
-the order is no longer open, at the latest when it expires. Each failed attempt is recorded as `CANCEL_FAILED` in
-`gopacsOrderHistory`. For the announcement case the retry follows from the order's announcement. For an operator cancel
-the request is kept in memory, so a restart forgets it.
+Open orders are canceled when the operator sets `gopacsCancelOrders`. A failed cancel is retried after every poll that
+refreshes the order, until the cancel succeeds or the order is no longer open, at the latest when it expires. Each failed
+attempt is recorded as `CANCEL_FAILED` in `gopacsOrderHistory`. The request is kept in memory, so a restart forgets it.
+
+An order stays open when its announcement closes or another announcement is selected. It expires at the bid validity end
+of its announcement, and the operator can cancel it earlier.
 
 An order that ends `SETTLED`, `EXPIRED`, `REJECTED` or `CANCELED` has its trades fetched. A partly matched order stays
 `SUBMITTED` at Distro and can end in any of these with trades, so all four are checked. All trades of an order are
