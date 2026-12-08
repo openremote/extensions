@@ -833,11 +833,14 @@ public class DistroGopacsHandler {
       recordHistory("CREATED", order, null);
     } catch (RuntimeException e) {
       String failure = logFailure("Failed to place Distro GOPACS order for asset " + assetId, e);
+      GopacsOrder attempted = orders.get(request.reference());
       if (isClientError(e)) {
-        // Rejected outright, so Distro holds no order for this reference.
+        // Rejected outright, so Distro holds no order for this reference. The request is still
+        // recorded, without a status, so the reference can be looked up with Distro.
         orders.remove(request.reference());
+        attempted = attempted.withStatus(null);
       }
-      recordHistory("CREATE_FAILED", orders.get(request.reference()), failure);
+      recordHistory("CREATE_FAILED", attempted, failure);
     }
     saveOrders();
   }

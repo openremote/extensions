@@ -319,7 +319,8 @@ and recorded as `REFUSED` in `gopacsOrderHistory`. The order is sent with:
 
 The order is tracked as `PENDING` before it is posted. When Distro rejects it with a `4xx` it is untracked again. On a
 timeout or a `5xx` it stays tracked, because Distro may have accepted it: the next poll picks up its real status, or
-untracks it when Distro answers `404`. Either way the failure is recorded as `CREATE_FAILED`.
+untracks it when Distro answers `404`. Either way the failure is recorded as `CREATE_FAILED` with the order's
+reference and request, so it can be looked up with Distro. A rejected order is recorded without a status.
 
 Saving the tracked orders on the asset is asynchronous, so a crash just after Distro accepted an order can leave it
 untracked. The first poll after the handler starts therefore lists the `PENDING`, `SUBMITTED` and `LOCKED` orders of the

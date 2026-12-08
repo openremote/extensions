@@ -329,18 +329,27 @@ class DistroGopacsHandlerTest extends Specification {
     "bid validity end passed" | 200 | 45 | START | NOW || "bid validity end has passed"
   }
 
-  def "a failed create is recorded and nothing is tracked"() {
+  def "a failed create is recorded with its request and nothing is tracked"() {
     given:
     announcement("BUY_LOW_SELL_HIGH")
     order(SELL, 200, 45)
+    GopacsOrderRequest request = null
 
     when:
     handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_CONFIRM_ORDER.name, false, true)
 
     then:
-    1 * resource.createOrder(PORTFOLIO, _) >> { throw new WebApplicationException(403) }
+    1 * resource.createOrder(PORTFOLIO, _) >> { String portfolio, GopacsOrderRequest body ->
+      request = body
+      throw new WebApplicationException(403)
+    }
     handler.orders.isEmpty()
-    (sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY) as Map).detail == "HTTP 403"
+    def entry = sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY) as Map
+    entry.action == "CREATE_FAILED"
+    entry.detail == "HTTP 403"
+    entry.reference == request.reference()
+    entry.orderType == "SELL"
+    entry.status == null
   }
 
   def "a create that times out stays tracked as pending so polling can find it"() {
