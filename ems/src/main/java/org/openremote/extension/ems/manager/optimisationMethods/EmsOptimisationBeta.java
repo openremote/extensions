@@ -949,7 +949,8 @@ public class EmsOptimisationBeta implements OptimisationMethod {
                 0,
                 String.format(
                     "Battery energy level percentage calculation error at timestamp = %s",
-                    timestampsMillisList.get(predictionListIndex)));
+                    forecastTimestampMillis(
+                        timestampsMillisList, intervalMillis, predictionListIndex)));
             infoStr.append(
                 String.format(
                     "energyLevelPredictionListOptimised = %s \n", energyLevelPredictionList));
@@ -960,7 +961,8 @@ public class EmsOptimisationBeta implements OptimisationMethod {
                 0,
                 String.format(
                     "Battery energy level percentage calculation timed out during power limit optimization at timestamp = %s",
-                    timestampsMillisList.get(predictionListIndex)));
+                    forecastTimestampMillis(
+                        timestampsMillisList, intervalMillis, predictionListIndex)));
             infoStr.append(
                 String.format(
                     "energyLevelPredictionListOptimised = %s \n", energyLevelPredictionList));
@@ -1208,7 +1210,7 @@ public class EmsOptimisationBeta implements OptimisationMethod {
                       0,
                       String.format(
                           "Battery energy level percentage calculation timed out during tariff charge optimization at timestamp = %s",
-                          timestampsMillisList.get(i)));
+                          forecastTimestampMillis(timestampsMillisList, intervalMillis, i)));
                   infoStr.append(
                       String.format(
                           "energyLevelPredictionListOptimised = %s \n", energyLevelPredictionList));
@@ -1331,7 +1333,7 @@ public class EmsOptimisationBeta implements OptimisationMethod {
                       0,
                       String.format(
                           "Battery energy level percentage calculation timed out during tariff discharge optimization at timestamp = %s",
-                          timestampsMillisList.get(i)));
+                          forecastTimestampMillis(timestampsMillisList, intervalMillis, i)));
                   infoStr.append(
                       String.format(
                           "energyLevelPredictionListOptimised = %s \n", energyLevelPredictionList));
@@ -2266,6 +2268,16 @@ public class EmsOptimisationBeta implements OptimisationMethod {
     }
 
     return chargeAndDischargeZonesMap;
+  }
+
+  private long forecastTimestampMillis(
+          List<Long> timestampsMillisList, long intervalMillis, int index) {
+    // The energy level prediction list has one more entry than the forecast timestamps list
+    if (index < timestampsMillisList.size()) {
+      return timestampsMillisList.get(index);
+    }
+
+    return timestampsMillisList.getLast() + intervalMillis;
   }
 
   private EmsDayAheadAsset getDayAheadAsset(
