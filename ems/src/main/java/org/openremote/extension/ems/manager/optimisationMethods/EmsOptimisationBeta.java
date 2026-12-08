@@ -2271,7 +2271,7 @@ public class EmsOptimisationBeta implements OptimisationMethod {
   }
 
   private long forecastTimestampMillis(
-          List<Long> timestampsMillisList, long intervalMillis, int index) {
+      List<Long> timestampsMillisList, long intervalMillis, int index) {
     // The energy level prediction list has one more entry than the forecast timestamps list
     if (index < timestampsMillisList.size()) {
       return timestampsMillisList.get(index);
