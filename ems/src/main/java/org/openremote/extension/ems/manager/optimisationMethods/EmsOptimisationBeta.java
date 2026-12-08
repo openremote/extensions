@@ -496,13 +496,6 @@ public class EmsOptimisationBeta implements OptimisationMethod {
       powerLimitMinimumVirtualList.put(dp.getTimestamp(), powerLimitMinimumVirtual);
     }
 
-    List<Double> chargePowerAvailableTotalList = new ArrayList<>();
-    List<Double> dischargePowerAvailableTotalList = new ArrayList<>();
-
-    // Add current available charge and discharge power which is 0
-    chargePowerAvailableTotalList.add(0.0);
-    dischargePowerAvailableTotalList.add(0.0);
-
     double intervalHour = round((double) intervalMillis / (60 * 60000), 5);
     int batteryPercentageRoundingPrecision = 5;
 
@@ -546,6 +539,13 @@ public class EmsOptimisationBeta implements OptimisationMethod {
       }
 
       // Calculate total available charge and discharge power
+      List<Double> chargePowerAvailableTotalList = new ArrayList<>();
+      List<Double> dischargePowerAvailableTotalList = new ArrayList<>();
+
+      // Add current available charge and discharge power which is 0
+      chargePowerAvailableTotalList.add(0.0);
+      dischargePowerAvailableTotalList.add(0.0);
+
       for (int i = 0; i < numberOfTimestamps; i++) {
         long timestampMillis = timestampsMillisList.get(i);
         double totalPower = totalPowerConsumptionProductionFlexibleList.get(i);
