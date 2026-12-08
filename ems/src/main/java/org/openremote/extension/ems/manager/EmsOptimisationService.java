@@ -605,16 +605,16 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
   /**
    * Runs one Distro GOPACS order handler for the asset while {@code gopacsEnabled} is true and the
-   * asset has a portfolio, and none otherwise. A running handler for the same portfolio is left
-   * alone: its tracked orders are restored from the asset on deploy, but a redeploy would still
-   * drop an in-flight poll. A portfolio change stops the handler like a disable, canceling the open
-   * orders placed under the old portfolio, and starts a new one.
+   * asset has a {@code gopacsPortfolio}, and none otherwise. A running handler for the same
+   * portfolio is left alone: its tracked orders are restored from the asset on deploy, but a
+   * redeploy would still drop an in-flight poll. A portfolio change stops the handler like a
+   * disable, canceling the open orders placed under the old portfolio, and starts a new one.
    */
   private void reconcileDistroGopacsHandler(EmsDistroEnergyAsset asset) {
     synchronized (distroGopacsLifecycleLock) {
       String assetId = asset.getId();
       boolean enabled = asset.getGopacsEnabled().orElse(false);
-      String portfolio = asset.getPortfolio().filter(p -> !p.isBlank()).orElse(null);
+      String portfolio = asset.getGopacsPortfolio().filter(p -> !p.isBlank()).orElse(null);
       DistroGopacsHandler running = distroGopacsHandlerMap.get(assetId);
       boolean upToDate =
           running == null ? !enabled : enabled && running.getPortfolio().equals(portfolio);
@@ -629,7 +629,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         LOG.info(
             String.format(
                 "%s, stopping Distro GOPACS handler for asset: %s",
-                enabled ? "Portfolio changed" : "gopacsEnabled is off", assetId));
+                enabled ? "gopacsPortfolio changed" : "gopacsEnabled is off", assetId));
         stopDistroGopacsHandler(assetId);
         if (!enabled) {
           return;
@@ -637,7 +637,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       }
       if (portfolio == null) {
         LOG.warning(
-            "gopacsEnabled is on but the portfolio is blank, not starting Distro GOPACS handler"
+            "gopacsEnabled is on but gopacsPortfolio is blank, not starting Distro GOPACS handler"
                 + " for asset: "
                 + assetId);
         return;
@@ -1130,10 +1130,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
               });
     }
 
-    // The GOPACS order handler only runs under a portfolio, so a portfolio write has to start,
-    // restart or stop it just like toggling gopacsEnabled does.
+    // The GOPACS order handler only runs under a gopacsPortfolio, so writing it has to start,
+    // restart or stop the handler just like toggling gopacsEnabled does.
     if (attributeName.equals(EmsDistroEnergyAsset.GOPACS_ENABLED.getName())
-        || attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())) {
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())) {
       reconcileDistroGopacsHandler(emsDistroEnergyAsset);
     } else if (DistroGopacsHandler.INPUTS.contains(attributeName)) {
       DistroGopacsHandler handler = distroGopacsHandlerMap.get(assetId);

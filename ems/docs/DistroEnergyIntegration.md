@@ -35,8 +35,8 @@ Energy Asset` acts for that customer. Per-realm credentials are tracked in
 
 To submit day-ahead orders through OpenRemote, you need the following:
 
-1. **Portfolio identifier** — The participant identifier agreed with Distro. It is a pre-defined prefix, or for
-   submissions at individual-meter level the prefix followed by the meter's EAN-18
+1. **Portfolio identifier** — The day-ahead portfolio agreed with Distro: the portfolio followed by the subportfolio,
+   e.g. `slimstrandnet_telemetry_ami`. GOPACS orders use the portfolio alone, see [GOPACS Orders](#gopacs-orders)
 2. **Client key** — The API key for the Distro API, sent as the `x-client-key` header
 3. **Net power forecast** — An `Ems Energy Optimisation Asset` whose `powerNet` attribute has predicted data points
    for the coming days. These predicted values are what gets submitted
@@ -55,12 +55,12 @@ The following environment variables must be set on the OpenRemote manager:
 #### Asset Setup
 
 In OpenRemote, create an `Ems Distro Energy Asset` as a child of an `Ems Energy Optimisation Asset` and set the
-`portfolio` attribute to your Distro portfolio identifier. The parent's `powerNet` forecast is submitted for this
-portfolio.
+`portfolio` attribute to your Distro day-ahead portfolio, including the subportfolio. The parent's `powerNet` forecast
+is submitted for this portfolio.
 
 | Attribute        | Value Type       | Read-only | Purpose                                                                                                                     |
 | ---------------- | ---------------- | --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `portfolio`      | Text             |           | Distro portfolio identifier. Setting or changing it (re)starts the handler.                                                 |
+| `portfolio`      | Text             |           | Distro day-ahead portfolio, e.g. `slimstrandnet_telemetry_ami`. Setting or changing it (re)starts the handler.              |
 | `lastSubmission` | Timestamp        | ✓         | When the last run that submitted at least one delivery day finished.                                                        |
 | `daysSubmitted`  | Positive integer | ✓         | Number of delivery days submitted by the last run, which in practice is the forecast horizon in days. Written on every run. |
 
@@ -178,8 +178,9 @@ portfolio … and day …` and the run continues with the next day. The schedule
 Distro relays orders placed through its GOPACS Connector API to ETPA, where GOPACS can match them to solve grid
 congestion. OpenRemote does not poll GOPACS for this: the announcement comes from an `Ems GOPACS Asset` with
 redispatch enabled (see [GOPACS Integration](GopacsIntegration.md)), and `EmsOptimisationService` copies it to the
-Distro asset next to it. Neither handler references the other. Orders are placed under the Distro asset's `portfolio`,
-the same one the day-ahead submissions use, so setting it also starts those.
+Distro asset next to it. Neither handler references the other. Orders are placed under the Distro asset's
+`gopacsPortfolio`. That is the Distro portfolio alone, e.g. `slimstrandnet`, as Distro identifies the entities within it
+by EAN. Day-ahead submissions use `portfolio`, which adds the subportfolio.
 
 #### Configuration
 
@@ -190,7 +191,7 @@ the same one the day-ahead submissions use, so setting it also starts those.
 | `DISTRO_GOPACS_URL`           | No       | Base URL of the API (default: `https://api.distro.energy/v1`, development: `https://api.dev.distro.energy/v1`)                        |
 | `DISTRO_GOPACS_TOKEN_URL`     | No       | OAuth token endpoint (default: `https://auth.distro.energy/oauth2/token`, development: `https://auth.dev.distro.energy/oauth2/token`) |
 
-The handler does not start without the two required variables or a `portfolio` on the asset. Distro must also
+The handler does not start without the two required variables or a `gopacsPortfolio` on the asset. Distro must also
 whitelist the manager's outbound IP address. Tokens are requested with client credentials and scope
 `distro-api/gopacs.access`, cached and refreshed shortly before they expire.
 
@@ -198,7 +199,7 @@ whitelist the manager's outbound IP address. Tokens are requested with client cr
 
 1. Place the `Ems Distro Energy Asset` under the same `Ems Energy Optimisation Asset` as the `Ems GOPACS Asset`. The
    announcement is copied from that GOPACS asset, and quantities are pre-filled from that parent's batteries
-2. Set `portfolio` to the Distro portfolio, e.g. `slimstrandnet`, and `gopacsEnabled` to `true` on the
+2. Set `gopacsPortfolio` to the Distro portfolio, e.g. `slimstrandnet`, and `gopacsEnabled` to `true` on the
    `Ems Distro Energy Asset`
 
 These attributes are copied from the `Ems GOPACS Asset`:
@@ -221,6 +222,7 @@ start and drop what the operator entered.
 | Attribute                            | Value Type       | Read-only | Purpose                                                                                          |
 | ------------------------------------ | ---------------- | --------- | ------------------------------------------------------------------------------------------------ |
 | `gopacsEnabled`                      | Boolean          |           | Starts or stops the GOPACS order handler. Stopping cancels the open orders                       |
+| `gopacsPortfolio`                    | Text             |           | Distro portfolio the orders are placed under, without the subportfolio                           |
 | `gopacsEan` … `gopacsEanEffectivity` | Copied           | ✓         | Announcement inputs, see the table above                                                         |
 | `gopacsOrderType`                    | Enum             |           | `BUY` or `SELL` (dropdown). Pre-filled from the announcement, may be overridden                  |
 | `gopacsOrderQuantity`                | Number (kW)      |           | Constant power over the whole window. Pre-filled from the batteries, may be overridden           |
@@ -240,6 +242,10 @@ manager starts and adds every missing one, with the value type and read-only and
 Attributes an asset already has keep their value and meta. `gopacsEnabled` is added empty, so no orders are placed
 until an operator sets it to `true`. On the same start the announcement inputs are copied from the `Ems GOPACS Asset`
 next to it.
+
+GOPACS orders used to be placed under `portfolio`. The migration `V20261208_01__AddDistroGopacsPortfolioAttribute.sql`
+adds `gopacsPortfolio` with the value of `portfolio`, so the order handler keeps its portfolio across the upgrade. If
+`portfolio` held the GOPACS portfolio, set it to the day-ahead portfolio afterwards.
 
 The asset viewer panels for the new attributes come from `ems/config/asset-types.json`, which is only written into the
 manager config when an energy management system is created. To show them in an existing installation, either:
@@ -351,7 +357,7 @@ retry may fix is tried up to five times in all, 1, 2, 4 and 8 minutes apart. If 
 handler logs them at `SEVERE`: cancel them in Distro, as they can still be matched. `LOCKED` orders cannot be canceled
 and stay at Distro. After a disable they are tracked again once the handler is re-enabled. After a delete nothing tracks
 them any more and their trades are not recorded, so check for them in Distro before deleting an asset. Changing
-`portfolio` stops the handler in the same way and starts a new one under the new portfolio. Distro does not know the
+`gopacsPortfolio` stops the handler in the same way and starts a new one under the new portfolio. Distro does not know the
 remaining orders under that portfolio, so the new handler drops them on its first poll.
 
 #### Components
