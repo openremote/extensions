@@ -36,6 +36,10 @@ This indicates the region to fetch data for and must be an [Energy Identificatio
 Tip: when searching, be sure to select "All Codes" for the "EIC Type Code" criteria.  
 You'll for instance find that `10YNL----------L` is the code to use for The Netherlands.
 
+In the agent link, **Price unit** selects the energy unit for prices stored on this attribute. The default is **MWh**, including for existing links. Select **kWh** to divide each published price by 1,000. For example, 87.65 EUR/MWh is stored as 0.08765 EUR/kWh for both hourly and 15-minute intervals. The conversion preserves the source currency, negative prices, zero and unavailable prices (`null`).
+
+Set the attribute's display units to match its stored prices. Two attributes can use different price units for the same zone and share one request per poll. Changing the unit on a populated attribute affects only predictions written by subsequent polls. To keep a consistent unit throughout the history, create a new attribute with the desired unit and switch consumers after its first successful poll.
+
 Make sure to also add the `Has predicted data points` configuration to your attribute.
 
 ![](img/ENTSO-E-agent-link.png)
