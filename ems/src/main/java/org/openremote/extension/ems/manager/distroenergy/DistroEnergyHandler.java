@@ -47,6 +47,7 @@ import org.openremote.extension.ems.agent.EmsDistroEnergyAsset;
 import org.openremote.extension.ems.manager.distroenergy.dto.DayAheadSubmission;
 import org.openremote.extension.ems.manager.distroenergy.dto.SubmissionData;
 import org.openremote.manager.asset.AssetProcessingService;
+import org.openremote.manager.asset.AssetProcessingService.AttributeEventProcessorUnavailableException;
 import org.openremote.manager.datapoint.AssetPredictedDatapointService;
 import org.openremote.model.Container;
 import org.openremote.model.attribute.AttributeEvent;
@@ -242,9 +243,14 @@ public class DistroEnergyHandler {
     // Status on the asset, so a stalled handler is visible without the logs. daysSubmitted is
     // written on every run; lastSubmission only when something was sent, so a run that found no
     // forecast at all leaves a fresh daysSubmitted of 0 next to a stale lastSubmission.
-    sendAttributeEvent(EmsDistroEnergyAsset.DAYS_SUBMITTED, submitted);
-    if (submitted > 0) {
-      sendAttributeEvent(EmsDistroEnergyAsset.LAST_SUBMISSION, timerService.getCurrentTimeMillis());
+    try {
+      sendAttributeEvent(EmsDistroEnergyAsset.DAYS_SUBMITTED, submitted);
+      if (submitted > 0) {
+        sendAttributeEvent(
+            EmsDistroEnergyAsset.LAST_SUBMISSION, timerService.getCurrentTimeMillis());
+      }
+    } catch (AttributeEventProcessorUnavailableException e) {
+      LOG.log(Level.WARNING, "Could not publish day-ahead status for portfolio " + portfolio, e);
     }
 
     LOG.fine("Day-ahead run for portfolio " + portfolio + " submitted " + submitted + " day(s)");
@@ -438,7 +444,7 @@ public class DistroEnergyHandler {
       return List.of();
     }
 
-    // Walk backwards so every gap has the next forecast value of the day to hand. Only the repeated
+    // Walk backward so every gap has the next forecast value of the day to hand. Only the repeated
     // DST hour takes it. A filled position never becomes a source, so what is borrowed is always a
     // real forecast value rather than another gap's 0.0.
     int dstFilled = 0;
@@ -542,7 +548,7 @@ public class DistroEnergyHandler {
 
   public void undeploy() {
     if (nextRequestFuture != null) {
-      LOG.fine("Cancelling scheduled day-ahead submissions for portfolio " + portfolio);
+      LOG.fine("Canceling scheduled day-ahead submissions for portfolio " + portfolio);
       // Interrupt to abort any in-flight HTTP call before closing the client
       nextRequestFuture.cancel(true);
       nextRequestFuture = null;

@@ -35,6 +35,7 @@ import org.openremote.model.attribute.AttributeRef
 import org.openremote.model.attribute.MetaItem
 import org.openremote.model.datapoint.ValueDatapoint
 import org.openremote.model.datapoint.query.AssetDatapointAllQuery
+import org.openremote.model.util.ValueUtil
 import org.openremote.test.ManagerContainerTrait
 import spock.lang.Issue
 import spock.lang.Shared
@@ -627,7 +628,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     closeClient()
   }
 
-  def "ENTSO-E integration test fetches a shared zone only once per polling cycle"() {
+  def "one zone request supplies both default per-MWh and per-kWh predictions"() {
     given: "the container environment is started"
     requestCountByZone.clear()
     requestLog.clear()
@@ -665,6 +666,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     link1.setZone("10YBE----------2")
     def link2 = new EntsoeAgentLink(agent.id)
     link2.setZone("10YBE----------2")
+    link2.setPriceUnit(EntsoeAgentLink.PriceUnit.KWH)
 
     asset = new ThingAsset("Shared Zone Energy Price Asset")
             .setRealm(MASTER_REALM)
@@ -703,11 +705,12 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
 
       assert datapointsOne.size() == 96
       assert datapointsTwo.size() == 96
+      assert datapointsOne.first().value == 73.24G
+      assert datapointsTwo.first().value == 0.07324G
+      assert datapointsOne*.timestamp == datapointsTwo*.timestamp
       assert datapointsOne.collect {
-        [it.timestamp, it.value]
-      } == datapointsTwo.collect {
-        [it.timestamp, it.value]
-      }
+        (it.value as BigDecimal).movePointLeft(3)
+      } == datapointsTwo*.value
 
       assert requestLog.count { it.zone == "10YBE----------2" } == 1
     }
@@ -977,6 +980,8 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def asset = assetStorageService.merge(new ThingAsset("Unavailable Price Asset")
             .setRealm(MASTER_REALM).addOrReplaceAttributes(attribute))
     def ref = new AttributeRef(asset.id, attribute.name)
+    attribute.addOrReplaceMeta(new MetaItem<>(AGENT_LINK,
+            new EntsoeAgentLink().setPriceUnit(EntsoeAgentLink.PriceUnit.KWH)))
     def linkedAttributes = [new AbstractMap.SimpleEntry<>(ref, attribute)]
     def start = Instant.parse(DATASET_START)
     def timestamp = { long offset -> start.plusSeconds(offset).toEpochMilli() }
@@ -1000,7 +1005,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         [it.timestamp, it.value as BigDecimal]
       }
     }
-    def initialPoints = [[1, 80], [2, 81], [3, 82], [4, 83]]
+    def initialPoints = [[1, -4.25], [2, 0], [3, 82], [4, 83]]
     predictionService.updateValues(ref.id, ref.name, [
       new ValueDatapoint<>(timestamp(-900), 70G),
       new ValueDatapoint<>(timestamp(3600), 100G)
@@ -1009,13 +1014,13 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def expectedTimes = [-900, 0, 900, 1800, 2700, 3600].collect { timestamp(it) }
 
     expect: "the initial prices are persisted"
-    snapshot() == [expectedTimes, [70G, 80G, 81G, 82G, 83G, 100G]].transpose()
+    snapshot() == [expectedTimes, [70G, -0.00425G, 0G, 0.082G, 0.083G, 100G]].transpose()
 
     when: "a subsequent publication explicitly marks middle intervals unavailable"
     protocol.applyPricingInformation("test-zone", document(unavailablePoints), linkedAttributes)
 
     then: "null values replace stale prices, preserving values outside the period"
-    snapshot() == [expectedTimes, [70G, 80G, null, null, 90G, 100G]].transpose()
+    snapshot() == [expectedTimes, [70G, 0.08G, null, null, 0.09G, 100G]].transpose()
 
     when: "the whole period becomes unavailable"
     protocol.applyPricingInformation("test-zone", document(allUnavailablePoints), linkedAttributes)
@@ -1027,7 +1032,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     protocol.applyPricingInformation("test-zone", document(initialPoints), linkedAttributes)
 
     then: "prices replace the unavailable values"
-    snapshot() == [expectedTimes, [70G, 80G, 81G, 82G, 83G, 100G]].transpose()
+    snapshot() == [expectedTimes, [70G, -0.00425G, 0G, 0.082G, 0.083G, 100G]].transpose()
 
     cleanup:
     if (asset?.id) {
@@ -1087,6 +1092,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def attribute = new Attribute<>("energyPrice", NUMBER)
     def asset = assetStorageService.merge(new ThingAsset("Period Gap Asset")
             .setRealm(MASTER_REALM).addOrReplaceAttributes(attribute))
+    attribute.addOrReplaceMeta(new MetaItem<>(AGENT_LINK, new EntsoeAgentLink()))
     def ref = new AttributeRef(asset.id, attribute.name)
     def timestamp = { long offset -> start.plusSeconds(offset).toEpochMilli() }
     def offsets = [-900, 0, 900, 1200, 1800, 2700, 3600, 4500]
@@ -1126,6 +1132,12 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         break
       case "unsupported series":
         extraSeries = "<TimeSeries><curveType>A99</curveType>${period(900, 2700, "PT30M", 999)}</TimeSeries>"
+        break
+      case "unsupported price unit":
+      case "blank price unit":
+        def unit = scenario == "blank price unit" ? " " : "KWH"
+        extraSeries = "<TimeSeries><price_Measure_Unit.name>${unit}</price_Measure_Unit.name>" +
+                "${period(900, 2700, "PT30M", 999)}</TimeSeries>"
         break
       case "empty series":
         extraSeries = "<TimeSeries><curveType>A03</curveType></TimeSeries>"
@@ -1183,6 +1195,8 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         [type, "invalid timing", -900, []],
         [type, "empty period", -900, []],
         [type, "unsupported series", -900, []],
+        [type, "unsupported price unit", -900, []],
+        [type, "blank price unit", -900, []],
         [type, "empty series", -900, []]
       ]
     }
@@ -1473,6 +1487,23 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
       assetStorageService.delete([agent.id])
     }
     closeClient()
+  }
+
+  def "the agent link schema and stored links use the same price unit choices"() {
+    given:
+    ValueUtil.initialise(null)
+    def schema = ValueUtil.getSchema(EntsoeAgentLink)
+    def unitChoices = schema.findValue("priceUnit").get("enum")
+
+    expect:
+    unitChoices.collect { it.asText() } as Set == ["MWh", "kWh"] as Set
+    ValueUtil.parse('{"type":"EntsoeAgentLink"}', EntsoeAgentLink).get().priceUnit == EntsoeAgentLink.PriceUnit.MWH
+    [MWh: EntsoeAgentLink.PriceUnit.MWH, kWh: EntsoeAgentLink.PriceUnit.KWH].each { label, unit ->
+      def link = new EntsoeAgentLink("test-agent").setPriceUnit(unit)
+      def stored = ValueUtil.JSON.valueToTree(link)
+      assert stored.get("priceUnit").asText() == label
+      assert ValueUtil.JSON.treeToValue(stored, EntsoeAgentLink).priceUnit == unit
+    }
   }
 
   def "ENTSO-E agent link validates zone against EIC regex pattern"() {
