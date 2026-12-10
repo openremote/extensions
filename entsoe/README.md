@@ -34,6 +34,12 @@ This indicates the region to fetch data for and must be an [Energy Identificatio
 Tip: when searching, be sure to select "All Codes" for the "EIC Type Code" criteria.  
 You'll for instance find that `10YNL----------L` is the code to use for The Netherlands.
 
+The optional **Classification sequence** field on the agent link selects an auction's entire price series. It accepts a positive integer and defaults to unset. Leaving it blank (or clearing it) omits `classificationSequence_AttributeInstanceComponent.position` from the request.
+
+An unfiltered request for a zone with several auctions can return overlapping price series at the same timestamps. Configure the sequence on each link to select the desired auction.  
+One agent can serve links with different zones and sequences; links with the same zone and sequence share a request. Existing links require no migration and remain unfiltered.  
+The startup health check always uses Belgium without an auction filter.
+
 Make sure to also add the `Has predicted data points` configuration to your attribute.
 
 ![](img/ENTSO-E-agent-link.png)

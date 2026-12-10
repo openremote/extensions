@@ -21,6 +21,7 @@ package org.openremote.extension.entsoe.agent.protocol;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import org.openremote.model.asset.agent.AgentLink;
 
 public class EntsoeAgentLink extends AgentLink<EntsoeAgentLink> {
@@ -28,11 +29,24 @@ public class EntsoeAgentLink extends AgentLink<EntsoeAgentLink> {
   @NotNull @JsonPropertyDescription("Energy Identification Code of zone to fetch data for")
   @Pattern(regexp = "^\\d{2}[A-Z][A-Z0-9-]{12}[A-Z0-9]$") private String zone;
 
+  @Positive @JsonPropertyDescription(
+      "Auction classification sequence; leave blank to omit the auction filter")
+  private Integer classificationSequence;
+
   // For Hydrators
   public EntsoeAgentLink() {}
 
   public EntsoeAgentLink(String id) {
     super(id);
+  }
+
+  public Integer getClassificationSequence() {
+    return classificationSequence;
+  }
+
+  public EntsoeAgentLink setClassificationSequence(Integer classificationSequence) {
+    this.classificationSequence = classificationSequence;
+    return this;
   }
 
   public String getZone() {
