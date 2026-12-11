@@ -36,7 +36,6 @@ import org.openremote.model.attribute.AttributeRef
 import org.openremote.model.attribute.MetaItem
 import org.openremote.model.datapoint.ValueDatapoint
 import org.openremote.model.datapoint.query.AssetDatapointAllQuery
-import org.openremote.model.util.ValueUtil
 import org.openremote.test.ManagerContainerTrait
 import spock.lang.Issue
 import spock.lang.Shared
@@ -420,7 +419,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
 
     when:
     def healthy = protocol.healthCheck()
-    def document = protocol.fetchPricingInformation(protocol.buildApiUrl("10YBE----------2"))
+    def document = protocol.fetchPricingInformation(protocol.buildApiUrl("10YBE----------2", null))
 
     then:
     !healthy
@@ -838,7 +837,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     given:
     requestLog.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
     EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
     def container = startContainer(defaultConfig(), defaultServices())
     setPseudoClock(BEFORE_DATASET_START)
