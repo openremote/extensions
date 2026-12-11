@@ -19,6 +19,7 @@
 package org.openremote.extension.entsoe.agent.protocol
 
 import jakarta.validation.Validation
+import jakarta.ws.rs.ProcessingException
 import jakarta.ws.rs.client.ClientRequestContext
 import jakarta.ws.rs.client.ClientRequestFilter
 import jakarta.ws.rs.core.MediaType
@@ -35,7 +36,6 @@ import org.openremote.model.attribute.AttributeRef
 import org.openremote.model.attribute.MetaItem
 import org.openremote.model.datapoint.ValueDatapoint
 import org.openremote.model.datapoint.query.AssetDatapointAllQuery
-import org.openremote.model.util.ValueUtil
 import org.openremote.test.ManagerContainerTrait
 import spock.lang.Issue
 import spock.lang.Shared
@@ -47,6 +47,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
 
 import static org.openremote.model.Constants.MASTER_REALM
 import static org.openremote.model.value.MetaItemType.AGENT_LINK
@@ -370,12 +373,74 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     }
   }
 
+  def "ENTSO-E client applies the read timeout for setting #setting"() {
+    given:
+    def config = setting == null ? [:] : [OR_ENTSOE_READ_TIMEOUT_MILLIS: setting]
+    def client = EntsoeProtocol.createEntsoeClient(config)
+    def requestConfig = client.httpEngine().httpClient.config
+
+    expect:
+    requestConfig.socketTimeout == expectedMillis
+    requestConfig.connectTimeout == 10_000
+    requestConfig.connectionRequestTimeout == 5_000
+
+    cleanup:
+    client?.close()
+
+    where:
+    setting | expectedMillis
+    "30000" | 30_000
+    null | 10_000
+    "invalid" | 10_000
+    "0" | 10_000
+    "-1" | 10_000
+    "2147483648" | 10_000
+  }
+
+  def "read timeout warning identifies the ENTSO-E request and its setting"() {
+    given:
+    def protocol = new EntsoeProtocol(new EntsoeAgent().setSecurityToken("test-token"))
+    protocol.timerService = Stub(TimerService) {
+      getNow() >> Instant.parse(DATASET_START)
+    }
+    EntsoeProtocol.initClient([:])
+    EntsoeProtocol.client.get().register({ ClientRequestContext ignored ->
+      throw new ProcessingException(new SocketTimeoutException("Read timed out"))
+    } as ClientRequestFilter)
+    List<LogRecord> warnings = []
+    def handler = Stub(Handler) {
+      publish(_ as LogRecord) >> { LogRecord record ->
+        if (record.level == Level.WARNING) {
+          warnings.add(record)
+        }
+      }
+    }
+    EntsoeProtocol.LOG.addHandler(handler)
+
+    when:
+    def healthy = protocol.healthCheck()
+    def document = protocol.fetchPricingInformation(protocol.buildApiUrl("10YBE----------2", null))
+
+    then:
+    !healthy
+    document == null
+    warnings*.message == [
+      "ENTSO-E health check timed out waiting for response data. Configure the read timeout with OR_ENTSOE_READ_TIMEOUT_MILLIS.",
+      "ENTSO-E price document request timed out waiting for response data. Configure the read timeout with OR_ENTSOE_READ_TIMEOUT_MILLIS."
+    ]
+    warnings.every { it.thrown == null }
+
+    cleanup:
+    EntsoeProtocol.LOG.removeHandler(handler)
+    closeClient()
+  }
+
   def "ENTSO-E integration test writes predicted datapoints from publication document"() {
     given: "the container environment is started"
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -462,7 +527,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -539,7 +604,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -634,7 +699,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestLog.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -772,7 +837,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     given:
     requestLog.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
     EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
     def container = startContainer(defaultConfig(), defaultServices())
     setPseudoClock(BEFORE_DATASET_START)
@@ -880,7 +945,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1207,7 +1272,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1278,7 +1343,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1349,7 +1414,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1412,7 +1477,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1536,7 +1601,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
     def periodFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmm").withZone(ZoneId.of("UTC"))
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)

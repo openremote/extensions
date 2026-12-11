@@ -20,6 +20,8 @@ To get access to the data, add an ENTSO-E agent to your configuration.
 On the agent, fill-in the `Security token` attribute with the token you got from ENTSO-E (see [Prerequisites](#prerequisites) above).  
 You can optionally add the `Polling millis` attribute to set the polling frequency. It defaults to 1h.
 
+The startup health check and price document requests use a socket read timeout of 10 seconds by default. To change how long all ENTSO-E agents on one Manager wait for response data, set `OR_ENTSOE_READ_TIMEOUT_MILLIS` to a positive integer in the Manager environment. For example, `OR_ENTSOE_READ_TIMEOUT_MILLIS=30000` allows 30 seconds per read. Restart the Manager with the updated environment to apply it.
+
 ### Getting the data
 
 Retrieved pricing data is stored as predicted datapoints of any compatible asset attribute in your configuration.  
