@@ -22,6 +22,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import org.openremote.model.asset.agent.AgentLink;
 
 public class EntsoeAgentLink extends AgentLink<EntsoeAgentLink> {
@@ -40,11 +41,24 @@ public class EntsoeAgentLink extends AgentLink<EntsoeAgentLink> {
       "Store predicted prices per MWh (default) or per kWh in the source currency")
   private PriceUnit priceUnit;
 
+  @Positive @JsonPropertyDescription(
+      "Auction classification sequence; leave blank to omit the auction filter")
+  private Integer classificationSequence;
+
   // For Hydrators
   public EntsoeAgentLink() {}
 
   public EntsoeAgentLink(String id) {
     super(id);
+  }
+
+  public Integer getClassificationSequence() {
+    return classificationSequence;
+  }
+
+  public EntsoeAgentLink setClassificationSequence(Integer classificationSequence) {
+    this.classificationSequence = classificationSequence;
+    return this;
   }
 
   public String getZone() {
