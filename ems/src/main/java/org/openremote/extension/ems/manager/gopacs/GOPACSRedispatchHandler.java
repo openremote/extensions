@@ -70,8 +70,18 @@ public class GOPACSRedispatchHandler {
   public static final String BID_STATUS_PENDING_CONFIRMATION = "PENDING_CONFIRMATION";
   public static final String BID_STATUS_CONFIRMED = "CONFIRMED";
 
-  protected record EanEffectivityResult(
-      String matchedCategory, List<EanSolvingEffectivityDto> effectivities) {}
+  /** Outcome of the EAN effectivity check for one announcement. */
+  protected sealed interface Effectivity {
+    /** The contracted EAN is in {@code category}. */
+    record Listed(String category, List<EanSolvingEffectivityDto> effectivities)
+        implements Effectivity {}
+
+    /** GOPACS answered, and the contracted EAN is in none of the categories. */
+    record NotListed() implements Effectivity {}
+
+    /** The check failed, so whether the contracted EAN is listed is unknown. */
+    record Unavailable() implements Effectivity {}
+  }
 
   protected final String contractedEAN;
   protected final String assetId;
@@ -281,29 +291,53 @@ public class GOPACSRedispatchHandler {
 
     LOG.fine("Found " + relevant.size() + " relevant open announcements for EAN: " + contractedEAN);
 
-    // Check EAN effectivity to find relevant ones
     AnnouncementDto selected = null;
-    String effectivityCategory = null;
-    EanEffectivityResult selectedEffectivity = null;
+    Effectivity.Listed selectedEffectivity = null;
 
-    // Check effectivity for all, find ones where our EAN is listed
-    LOG.fine("Checking EAN effectivity for " + relevant.size() + " announcements");
-    for (AnnouncementDto announcement : relevant) {
-      EanEffectivityResult result = checkEanEffectivity(announcement.getId());
-      if (result != null) {
-        LOG.fine(
-            "EAN "
-                + contractedEAN
-                + " found in category '"
-                + result.matchedCategory()
-                + "' for announcement "
-                + announcement.getId());
-        // Prefer MANDATORY over VOLUNTARY
-        if (selected == null
-            || COMPLIANCE_TYPE_MANDATORY.equals(announcement.getComplianceType())) {
-          selected = announcement;
-          effectivityCategory = result.matchedCategory();
-          selectedEffectivity = result;
+    // Stay with the selected announcement while it is open and still lists our EAN. Our EAN can be
+    // in several open announcements at once, and picking afresh on every poll moved the selection
+    // between them, changing the window an operator confirms an order for.
+    String currentId = gopacsAsset.getRedispatchAnnouncementId().orElse(null);
+    AnnouncementDto current =
+        relevant.stream().filter(a -> a.getId().equals(currentId)).findFirst().orElse(null);
+    if (current != null) {
+      switch (checkEanEffectivity(current.getId())) {
+        case Effectivity.Listed listed -> {
+          selected = current;
+          selectedEffectivity = listed;
+        }
+        case Effectivity.Unavailable unavailable -> {
+          // Same as a failed fetch: keep the current announcement rather than drop it on a hiccup.
+          LOG.fine(
+              "Keeping announcement "
+                  + currentId
+                  + " for EAN "
+                  + contractedEAN
+                  + ": its effectivity could not be checked");
+          return;
+        }
+        case Effectivity.NotListed notListed -> {}
+      }
+    }
+
+    if (selected == null) {
+      LOG.fine("Checking EAN effectivity for " + relevant.size() + " announcements");
+      for (AnnouncementDto announcement : relevant) {
+        if (announcement != current
+            && checkEanEffectivity(announcement.getId()) instanceof Effectivity.Listed listed) {
+          LOG.fine(
+              "EAN "
+                  + contractedEAN
+                  + " found in category '"
+                  + listed.category()
+                  + "' for announcement "
+                  + announcement.getId());
+          // Prefer MANDATORY over VOLUNTARY
+          if (selected == null
+              || COMPLIANCE_TYPE_MANDATORY.equals(announcement.getComplianceType())) {
+            selected = announcement;
+            selectedEffectivity = listed;
+          }
         }
       }
     }
@@ -315,6 +349,7 @@ public class GOPACSRedispatchHandler {
       clearAnnouncementAttributes();
       return;
     }
+    String effectivityCategory = selectedEffectivity.category();
 
     // Check if this is a new announcement
     boolean isNew = !selected.getId().equals(lastProcessedAnnouncementId);
@@ -341,10 +376,7 @@ public class GOPACSRedispatchHandler {
 
     // Record history for new announcements
     if (isNew) {
-      recordAnnouncementHistory(
-          selected,
-          effectivityCategory,
-          selectedEffectivity != null ? selectedEffectivity.effectivities() : null);
+      recordAnnouncementHistory(selected, effectivityCategory, selectedEffectivity.effectivities());
 
       // Store remaining problem profile as predicted data points (MW → kW)
       storeRequestedPowerProfile(selected);
@@ -387,7 +419,7 @@ public class GOPACSRedispatchHandler {
     }
   }
 
-  protected EanEffectivityResult checkEanEffectivity(String announcementId) {
+  protected Effectivity checkEanEffectivity(String announcementId) {
     LOG.fine(
         "Checking EAN effectivity for announcement "
             + announcementId
@@ -408,23 +440,23 @@ public class GOPACSRedispatchHandler {
                 effectivity.getEansByCategory().entrySet()) {
               if (entry.getValue() != null && entry.getValue().contains(contractedEAN)) {
                 LOG.fine("EAN " + contractedEAN + " found in category '" + entry.getKey() + "'");
-                return new EanEffectivityResult(entry.getKey(), effectivities);
+                return new Effectivity.Listed(entry.getKey(), effectivities);
               }
             }
           }
         }
         LOG.fine("EAN " + contractedEAN + " not found in any effectivity category");
-      } else {
-        LOG.warning(
-            "Failed to fetch EAN effectivity for announcement "
-                + announcementId
-                + ": HTTP "
-                + response.getStatus());
+        return new Effectivity.NotListed();
       }
+      LOG.warning(
+          "Failed to fetch EAN effectivity for announcement "
+              + announcementId
+              + ": HTTP "
+              + response.getStatus());
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error checking EAN effectivity for announcement " + announcementId, e);
     }
-    return null;
+    return new Effectivity.Unavailable();
   }
 
   protected void updateAnnouncementAttributes(

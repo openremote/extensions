@@ -174,8 +174,8 @@ public class DistroGopacsHandler {
   protected final Map<String, GopacsOrder> orders = new LinkedHashMap<>();
 
   /**
-   * References of the orders the operator asked to cancel, so {@link #cancelStaleOrders} retries a
-   * cancel that failed after every poll. Held in memory only: after a restart the {@code
+   * References of the orders the operator asked to cancel, so {@link #retryRequestedCancels}
+   * retries a cancel that failed after every poll. Held in memory only: after a restart the {@code
    * CANCEL_FAILED} history entry is what is left of the request.
    */
   protected final Set<String> cancelRequested = new HashSet<>();
@@ -494,17 +494,6 @@ public class DistroGopacsHandler {
               attributeName, assetId));
       return;
     }
-    if (attributeName.equals(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID.getName())) {
-      // The announcement closed or was superseded: what is still open for it can no longer help.
-      // Compared with the asset's announcement rather than this event's value, because the
-      // executor may run the reactions to two quick changes in either order.
-      EmsDistroEnergyAsset asset = findAsset();
-      if (asset != null
-          && cancelStaleOrders(orders.values(), asset.getGopacsAnnouncementId().orElse(null))) {
-        saveOrders();
-      }
-    }
-
     if (SUGGESTION_INPUTS.contains(attributeName)) {
       updateSuggestion();
     } else if (attributeName.equals(EmsDistroEnergyAsset.GOPACS_ORDER_PRICE.getName())) {
@@ -844,11 +833,14 @@ public class DistroGopacsHandler {
       recordHistory("CREATED", order, null);
     } catch (RuntimeException e) {
       String failure = logFailure("Failed to place Distro GOPACS order for asset " + assetId, e);
+      GopacsOrder attempted = orders.get(request.reference());
       if (isClientError(e)) {
-        // Rejected outright, so Distro holds no order for this reference.
+        // Rejected outright, so Distro holds no order for this reference. The request is still
+        // recorded, without a status, so the reference can be looked up with Distro.
         orders.remove(request.reference());
+        attempted = attempted.withStatus(null);
       }
-      recordHistory("CREATE_FAILED", orders.get(request.reference()), failure);
+      recordHistory("CREATE_FAILED", attempted, failure);
     }
     saveOrders();
   }
@@ -860,7 +852,7 @@ public class DistroGopacsHandler {
    * price are left alone, so the older of two reactions does not call Distro again. Runs on every
    * price change and again after every poll, so an order that was still pending when the price
    * changed, or whose replace failed, gets the price once it is replaceable. Orders the operator
-   * asked to cancel are left to {@link #cancelStaleOrders}. Does not save the tracked orders.
+   * asked to cancel are left to {@link #retryRequestedCancels}. Does not save the tracked orders.
    *
    * @return whether there were any such orders.
    */
@@ -914,34 +906,30 @@ public class DistroGopacsHandler {
   }
 
   /**
-   * Cancels those of the candidates that are open and either placed for another announcement than
-   * the current one, or every open one when there is none, or in {@link #cancelRequested}. Runs on
-   * every change of announcement and again after every poll, so a cancel that failed is retried
-   * until it succeeds or the order is no longer open, at the latest when it expires. Does not save
-   * the tracked orders.
+   * Cancels those of the candidates that are open and in {@link #cancelRequested}. Runs after every
+   * poll, so a cancel the operator asked for that failed is retried until it succeeds or the order
+   * is no longer open, at the latest when it expires. Does not save the tracked orders.
    *
-   * @return whether there were any such orders.
+   * <p>Orders are not canceled when their announcement closes or another one is selected: they
+   * expire at the bid validity end of their announcement anyway, and the selected announcement is
+   * not a reliable sign that the order's own announcement has closed.
    */
-  protected boolean cancelStaleOrders(
-      Collection<GopacsOrder> candidates, String currentAnnouncementId) {
-    List<GopacsOrder> stale =
+  protected void retryRequestedCancels(Collection<GopacsOrder> candidates) {
+    List<GopacsOrder> requested =
         candidates.stream()
             .filter(
                 order ->
                     OPEN_STATUSES.contains(order.status())
-                        && (cancelRequested.contains(order.reference())
-                            || !Objects.equals(announcementOf(order), currentAnnouncementId)))
+                        && cancelRequested.contains(order.reference()))
             .toList();
-    if (stale.isEmpty()) {
-      return false;
+    if (requested.isEmpty()) {
+      return;
     }
     LOG.info(
         String.format(
-            "Canceling %d open Distro GOPACS orders for asset %s that the operator asked to cancel"
-                + " or that are not for announcement %s",
-            stale.size(), assetId, currentAnnouncementId));
-    cancel(stale);
-    return true;
+            "Retrying the cancel of %d open Distro GOPACS orders for asset %s",
+            requested.size(), assetId));
+    cancel(requested);
   }
 
   /**
@@ -1040,11 +1028,10 @@ public class DistroGopacsHandler {
    * Refreshes every tracked order, after adopting the untracked ones on the first poll since
    * deploy, see {@link #adoptUntrackedOrders}. A status change is recorded in the history and an
    * order in a final status is finished with, see {@link #finishOrder}. Then, with the statuses
-   * fresh, the orders not at the asset's price are replaced and the open orders of an announcement
-   * that is no longer current are canceled, which retries a replace or cancel that did not happen
-   * when the price or announcement changed. Only orders refreshed in this poll are replaced or
-   * canceled, so an outage that also fails the refresh does not add a failure to the history every
-   * poll.
+   * fresh, the orders not at the asset's price are replaced and the cancels the operator asked for
+   * are retried, which catches up on a replace or cancel that did not happen when it was asked for.
+   * Only orders refreshed in this poll are replaced or canceled, so an outage that also fails the
+   * refresh does not add a failure to the history every poll.
    */
   protected synchronized void pollOrders() {
     if (undeployed) {
@@ -1091,12 +1078,9 @@ public class DistroGopacsHandler {
         logFailure("Failed to refresh Distro GOPACS order " + tracked.reference(), e);
       }
     }
-    EmsDistroEnergyAsset asset = findAsset();
-    if (asset != null) {
-      // The two pick disjoint orders: replacing skips what canceling picks.
-      replaceOrders(refreshed);
-      cancelStaleOrders(refreshed, asset.getGopacsAnnouncementId().orElse(null));
-    }
+    // The two pick disjoint orders: replacing skips what canceling picks.
+    replaceOrders(refreshed);
+    retryRequestedCancels(refreshed);
     cancelRequested.retainAll(orders.keySet());
     saveOrders();
     sendAttributeEvent(EmsDistroEnergyAsset.GOPACS_LAST_SYNC, timerService.getCurrentTimeMillis());
