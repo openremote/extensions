@@ -201,29 +201,37 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
       return;
     }
 
-    Map<String, List<Map.Entry<AttributeRef, Attribute>>> attributesByZone =
-        collectLinkedAttributesByZone();
+    Map<PriceRequest, List<Map.Entry<AttributeRef, Attribute>>> attributesByRequest =
+        collectLinkedAttributesByRequest();
 
-    attributesByZone.forEach(
-        (zone, linkedAttributesForZone) -> {
-          PublicationMarketDocument document = fetchPricingInformation(buildApiUrl(zone));
-          applyPricingInformation(zone, document, linkedAttributesForZone);
+    attributesByRequest.forEach(
+        (request, linkedAttributes) -> {
+          PublicationMarketDocument document =
+              fetchPricingInformation(
+                  buildApiUrl(request.zone(), request.classificationSequence()));
+          applyPricingInformation(request.zone(), document, linkedAttributes);
         });
   }
 
-  protected Map<String, List<Map.Entry<AttributeRef, Attribute>>> collectLinkedAttributesByZone() {
-    Map<String, List<Map.Entry<AttributeRef, Attribute>>> attributesByZone = new LinkedHashMap<>();
+  protected record PriceRequest(String zone, Integer classificationSequence) {}
+
+  protected Map<PriceRequest, List<Map.Entry<AttributeRef, Attribute>>>
+      collectLinkedAttributesByRequest() {
+    Map<PriceRequest, List<Map.Entry<AttributeRef, Attribute>>> attributesByRequest =
+        new LinkedHashMap<>();
 
     getLinkedAttributes()
         .forEach(
             (attributeRef, attribute) -> {
               EntsoeAgentLink agentLink = agent.getAgentLink(attribute);
-              attributesByZone
-                  .computeIfAbsent(agentLink.getZone(), ignored -> new ArrayList<>())
+              PriceRequest request =
+                  new PriceRequest(agentLink.getZone(), agentLink.getClassificationSequence());
+              attributesByRequest
+                  .computeIfAbsent(request, ignored -> new ArrayList<>())
                   .add(Map.entry(attributeRef, attribute));
             });
 
-    return attributesByZone;
+    return attributesByRequest;
   }
 
   protected void applyPricingInformation(
@@ -286,7 +294,7 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
         });
   }
 
-  protected String buildApiUrl(String zone) {
+  protected String buildApiUrl(String zone, Integer classificationSequence) {
     String securityToken =
         agent
             .getSecurityToken()
@@ -295,16 +303,20 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
     Instant start = timerService.getNow();
     Instant end = start.plus(1, ChronoUnit.DAYS);
 
-    return UriBuilder.fromUri(baseUrl)
-        .queryParam("documentType", "A44")
-        .queryParam("contract_MarketAgreement.type", "A01")
-        .queryParam("periodStart", PERIOD_FORMATTER.format(start))
-        .queryParam("periodEnd", PERIOD_FORMATTER.format(end))
-        .queryParam("in_Domain", zone)
-        .queryParam("out_Domain", zone)
-        .queryParam("securityToken", securityToken)
-        .build()
-        .toString();
+    UriBuilder builder =
+        UriBuilder.fromUri(baseUrl)
+            .queryParam("documentType", "A44")
+            .queryParam("contract_MarketAgreement.type", "A01")
+            .queryParam("periodStart", PERIOD_FORMATTER.format(start))
+            .queryParam("periodEnd", PERIOD_FORMATTER.format(end))
+            .queryParam("in_Domain", zone)
+            .queryParam("out_Domain", zone)
+            .queryParam("securityToken", securityToken);
+    if (classificationSequence != null) {
+      builder.queryParam(
+          "classificationSequence_AttributeInstanceComponent.position", classificationSequence);
+    }
+    return builder.build().toString();
   }
 
   /**
@@ -313,7 +325,7 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
    * @return true if the health check is successful, false otherwise
    */
   protected boolean healthCheck() {
-    String apiUrl = buildApiUrl("10YBE----------2");
+    String apiUrl = buildApiUrl("10YBE----------2", null);
     try (Response response =
         client.get().target(apiUrl).request(jakarta.ws.rs.core.MediaType.APPLICATION_XML).get()) {
       if (response.getStatus() != 200) {

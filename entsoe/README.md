@@ -36,6 +36,12 @@ This indicates the region to fetch data for and must be an [Energy Identificatio
 Tip: when searching, be sure to select "All Codes" for the "EIC Type Code" criteria.  
 You'll for instance find that `10YNL----------L` is the code to use for The Netherlands.
 
+The optional **Classification sequence** field on the agent link selects an auction's entire price series. It accepts a positive integer and defaults to unset. Leaving it blank (or clearing it) omits `classificationSequence_AttributeInstanceComponent.position` from the request.
+
+An unfiltered request for a zone with several auctions can return overlapping price series at the same timestamps. Configure the sequence on each link to select the desired auction.  
+One agent can serve links with different zones and sequences; links with the same zone and sequence share a request. Existing links require no migration and remain unfiltered.  
+The startup health check always uses Belgium without an auction filter.
+
 In the agent link, **Price unit** selects the energy unit for prices stored on this attribute. The default is **MWh**, including for existing links. Select **kWh** to divide each published price by 1,000. For example, 87.65 EUR/MWh is stored as 0.08765 EUR/kWh for both hourly and 15-minute intervals. The conversion preserves the source currency, negative prices, zero and unavailable prices (`null`).
 
 Set the attribute's display units to match its stored prices. Two attributes can use different price units for the same zone and share one request per poll. Changing the unit on a populated attribute affects only predictions written by subsequent polls. To keep a consistent unit throughout the history, create a new attribute with the desired unit and switch consumers after its first successful poll.
