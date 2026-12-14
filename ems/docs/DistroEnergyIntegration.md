@@ -243,7 +243,7 @@ Attributes an asset already has keep their value and meta. `gopacsEnabled` is ad
 until an operator sets it to `true`. On the same start the announcement inputs are copied from the `Ems GOPACS Asset`
 next to it.
 
-GOPACS orders used to be placed under `portfolio`. The migration `V20261214_01__AddDistroGopacsPortfolioAttribute.sql`
+GOPACS orders used to be placed under `portfolio`. The migration `V20261208_0930__AddDistroGopacsPortfolioAttribute.sql`
 adds `gopacsPortfolio` with the value of `portfolio`, so the order handler keeps its portfolio across the upgrade. If
 `portfolio` held the GOPACS portfolio, set it to the day-ahead portfolio afterwards.
 
