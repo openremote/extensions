@@ -20,6 +20,8 @@ To get access to the data, add an ENTSO-E agent to your configuration.
 On the agent, fill-in the `Security token` attribute with the token you got from ENTSO-E (see [Prerequisites](#prerequisites) above).  
 You can optionally add the `Polling millis` attribute to set the polling frequency. It defaults to 1h.
 
+The startup health check and price document requests use a socket read timeout of 10 seconds by default. To change how long all ENTSO-E agents on one Manager wait for response data, set `OR_ENTSOE_READ_TIMEOUT_MILLIS` to a positive integer in the Manager environment. For example, `OR_ENTSOE_READ_TIMEOUT_MILLIS=30000` allows 30 seconds per read. Restart the Manager with the updated environment to apply it.
+
 ### Getting the data
 
 Retrieved pricing data is stored as predicted datapoints of any compatible asset attribute in your configuration.  
@@ -33,6 +35,12 @@ This indicates the region to fetch data for and must be an [Energy Identificatio
 [EIC Approved codes](https://www.entsoe.eu/data/energy-identification-codes-eic/eic-approved-codes/) provides a complete list of the available code.  
 Tip: when searching, be sure to select "All Codes" for the "EIC Type Code" criteria.  
 You'll for instance find that `10YNL----------L` is the code to use for The Netherlands.
+
+The optional **Classification sequence** field on the agent link selects an auction's entire price series. It accepts a positive integer and defaults to unset. Leaving it blank (or clearing it) omits `classificationSequence_AttributeInstanceComponent.position` from the request.
+
+An unfiltered request for a zone with several auctions can return overlapping price series at the same timestamps. Configure the sequence on each link to select the desired auction.  
+One agent can serve links with different zones and sequences; links with the same zone and sequence share a request. Existing links require no migration and remain unfiltered.  
+The startup health check always uses Belgium without an auction filter.
 
 In the agent link, **Price unit** selects the energy unit for prices stored on this attribute. The default is **MWh**, including for existing links. Select **kWh** to divide each published price by 1,000. For example, 87.65 EUR/MWh is stored as 0.08765 EUR/kWh for both hourly and 15-minute intervals. The conversion preserves the source currency, negative prices, zero and unavailable prices (`null`).
 

@@ -21,6 +21,7 @@ package org.openremote.extension.ems.manager.gopacs
 import org.openremote.container.timer.TimerService
 import org.openremote.extension.ems.agent.EmsGOPACSAsset
 import org.openremote.extension.ems.manager.gopacs.dto.AnnouncementDto
+import org.openremote.extension.ems.manager.gopacs.dto.TimeSpanDto
 import org.openremote.manager.asset.AssetProcessingService
 import org.openremote.manager.asset.AssetStorageService
 import org.openremote.manager.datapoint.AssetPredictedDatapointService
@@ -28,6 +29,8 @@ import org.openremote.model.Container
 import org.openremote.model.attribute.AttributeEvent
 import org.openremote.model.util.ValueUtil
 import spock.lang.Specification
+
+import jakarta.ws.rs.core.Response
 
 import java.util.concurrent.ScheduledExecutorService
 
@@ -39,6 +42,7 @@ class GOPACSRedispatchHandlerTest extends Specification {
 
   static final String ASSET_ID = "gopacsAsset1"
   static final String EAN = "871685920001768800"
+  static final long NOW = 1_796_000_000_000L
 
   EmsGOPACSAsset asset
   List<AttributeEvent> sent
@@ -61,7 +65,9 @@ class GOPACSRedispatchHandlerTest extends Specification {
         find(ASSET_ID) >> { asset }
       }
       getService(AssetPredictedDatapointService) >> Stub(AssetPredictedDatapointService)
-      getService(TimerService) >> Stub(TimerService)
+      getService(TimerService) >> Stub(TimerService) {
+        getCurrentTimeMillis() >> NOW
+      }
       getScheduledExecutor() >> Stub(ScheduledExecutorService)
     }
     handler = new FakeGopacsHandler(container)
@@ -142,6 +148,46 @@ class GOPACSRedispatchHandlerTest extends Specification {
     sentValue(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.name) == "a"
   }
 
+  def "skips announcements whose problem period has ended"() {
+    // GOPACS keeps listing these as ANNOUNCEMENT_OPEN, but its effectivity endpoint answers
+    // HTTP 400 MSG_PROBLEM_NOT_OPEN for them.
+    given:
+    handler.announcements = [
+      endingAt("ended", NOW - 60_000),
+      endingAt("endsNow", NOW),
+      endingAt("ongoing", NOW + 60_000),
+    ]
+    handler.effectivities = [ongoing: listed()]
+
+    when:
+    handler.pollAndProcess()
+
+    then:
+    handler.checked == ["ongoing"]
+  }
+
+  def "logs the HTTP status when the error body cannot be read"() {
+    given: "a 503 without an entity stream, where RESTEasy throws on readEntity"
+    def response = Stub(Response) {
+      getStatus() >> 503
+      readEntity(String) >> { throw new IllegalStateException("no entity stream") }
+    }
+
+    expect:
+    GOPACSRedispatchHandler.describeError(response) == "HTTP 503"
+  }
+
+  def "logs the HTTP status with the start of the error body"() {
+    given:
+    def response = Stub(Response) {
+      getStatus() >> 400
+      readEntity(String) >> " " + "x" * 600 + "\n"
+    }
+
+    expect:
+    GOPACSRedispatchHandler.describeError(response) == "HTTP 400: " + "x" * 500 + "..."
+  }
+
   void selected(String announcementId) {
     asset.attributes.getOrCreate(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID).setValue(announcementId)
   }
@@ -152,6 +198,15 @@ class GOPACSRedispatchHandlerTest extends Specification {
     announcement.setType(GOPACSRedispatchHandler.ANNOUNCEMENT_TYPE_CONGESTIONMANAGEMENT)
     announcement.setAnnouncementState(GOPACSRedispatchHandler.ANNOUNCEMENT_STATE_OPEN)
     announcement.setComplianceType(complianceType)
+    return announcement
+  }
+
+  static AnnouncementDto endingAt(String id, long problemEnd) {
+    def problemPeriod = new TimeSpanDto()
+    problemPeriod.setStartTime(problemEnd - 3_600_000)
+    problemPeriod.setEndTime(problemEnd)
+    def announcement = announcement(id)
+    announcement.setProblemPeriod(problemPeriod)
     return announcement
   }
 

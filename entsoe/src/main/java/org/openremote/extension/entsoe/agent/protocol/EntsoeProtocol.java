@@ -20,13 +20,16 @@ package org.openremote.extension.entsoe.agent.protocol;
 
 import static org.openremote.container.web.WebTargetBuilder.createClient;
 import static org.openremote.model.syslog.SyslogCategory.PROTOCOL;
+import static org.openremote.model.util.MapAccess.getInteger;
 
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.Unmarshaller;
+import java.io.InterruptedIOException;
 import java.io.StringReader;
 import java.math.BigDecimal;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -74,6 +77,8 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
           .appendOffsetId()
           .toFormatter();
   public static final String PROTOCOL_DISPLAY_NAME = "ENTSO-E";
+  private static final String OR_ENTSOE_READ_TIMEOUT_MILLIS = "OR_ENTSOE_READ_TIMEOUT_MILLIS";
+  private static final int CONNECTION_POOL_SIZE = 10;
   private static final AtomicReference<ResteasyClient> client = new AtomicReference<>();
   private static final JAXBContext PUBLICATION_MARKET_DOCUMENT_CONTEXT =
       createPublicationMarketDocumentContext();
@@ -90,11 +95,12 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
 
   public EntsoeProtocol(EntsoeAgent agent) {
     super(agent);
-    initClient();
   }
 
   @Override
   protected void doStart(Container container) throws Exception {
+    initClient(container.getConfig());
+
     setConnectionStatus(ConnectionStatus.CONNECTING);
 
     if (agent.getSecurityToken().isEmpty()) {
@@ -105,8 +111,6 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
 
     if (!healthCheck()) {
       setConnectionStatus(ConnectionStatus.ERROR);
-      LOG.warning(
-          "Could not reach ENTSO-E API, either API is unavailable or security token is invalid");
       return;
     }
 
@@ -197,29 +201,37 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
       return;
     }
 
-    Map<String, List<Map.Entry<AttributeRef, Attribute>>> attributesByZone =
-        collectLinkedAttributesByZone();
+    Map<PriceRequest, List<Map.Entry<AttributeRef, Attribute>>> attributesByRequest =
+        collectLinkedAttributesByRequest();
 
-    attributesByZone.forEach(
-        (zone, linkedAttributesForZone) -> {
-          PublicationMarketDocument document = fetchPricingInformation(buildApiUrl(zone));
-          applyPricingInformation(zone, document, linkedAttributesForZone);
+    attributesByRequest.forEach(
+        (request, linkedAttributes) -> {
+          PublicationMarketDocument document =
+              fetchPricingInformation(
+                  buildApiUrl(request.zone(), request.classificationSequence()));
+          applyPricingInformation(request.zone(), document, linkedAttributes);
         });
   }
 
-  protected Map<String, List<Map.Entry<AttributeRef, Attribute>>> collectLinkedAttributesByZone() {
-    Map<String, List<Map.Entry<AttributeRef, Attribute>>> attributesByZone = new LinkedHashMap<>();
+  protected record PriceRequest(String zone, Integer classificationSequence) {}
+
+  protected Map<PriceRequest, List<Map.Entry<AttributeRef, Attribute>>>
+      collectLinkedAttributesByRequest() {
+    Map<PriceRequest, List<Map.Entry<AttributeRef, Attribute>>> attributesByRequest =
+        new LinkedHashMap<>();
 
     getLinkedAttributes()
         .forEach(
             (attributeRef, attribute) -> {
               EntsoeAgentLink agentLink = agent.getAgentLink(attribute);
-              attributesByZone
-                  .computeIfAbsent(agentLink.getZone(), ignored -> new ArrayList<>())
+              PriceRequest request =
+                  new PriceRequest(agentLink.getZone(), agentLink.getClassificationSequence());
+              attributesByRequest
+                  .computeIfAbsent(request, ignored -> new ArrayList<>())
                   .add(Map.entry(attributeRef, attribute));
             });
 
-    return attributesByZone;
+    return attributesByRequest;
   }
 
   protected void applyPricingInformation(
@@ -282,7 +294,7 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
         });
   }
 
-  protected String buildApiUrl(String zone) {
+  protected String buildApiUrl(String zone, Integer classificationSequence) {
     String securityToken =
         agent
             .getSecurityToken()
@@ -291,16 +303,20 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
     Instant start = timerService.getNow();
     Instant end = start.plus(1, ChronoUnit.DAYS);
 
-    return UriBuilder.fromUri(baseUrl)
-        .queryParam("documentType", "A44")
-        .queryParam("contract_MarketAgreement.type", "A01")
-        .queryParam("periodStart", PERIOD_FORMATTER.format(start))
-        .queryParam("periodEnd", PERIOD_FORMATTER.format(end))
-        .queryParam("in_Domain", zone)
-        .queryParam("out_Domain", zone)
-        .queryParam("securityToken", securityToken)
-        .build()
-        .toString();
+    UriBuilder builder =
+        UriBuilder.fromUri(baseUrl)
+            .queryParam("documentType", "A44")
+            .queryParam("contract_MarketAgreement.type", "A01")
+            .queryParam("periodStart", PERIOD_FORMATTER.format(start))
+            .queryParam("periodEnd", PERIOD_FORMATTER.format(end))
+            .queryParam("in_Domain", zone)
+            .queryParam("out_Domain", zone)
+            .queryParam("securityToken", securityToken);
+    if (classificationSequence != null) {
+      builder.queryParam(
+          "classificationSequence_AttributeInstanceComponent.position", classificationSequence);
+    }
+    return builder.build().toString();
   }
 
   /**
@@ -309,17 +325,17 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
    * @return true if the health check is successful, false otherwise
    */
   protected boolean healthCheck() {
-    String apiUrl = buildApiUrl("10YBE----------2");
+    String apiUrl = buildApiUrl("10YBE----------2", null);
     try (Response response =
         client.get().target(apiUrl).request(jakarta.ws.rs.core.MediaType.APPLICATION_XML).get()) {
       if (response.getStatus() != 200) {
-        LOG.warning("Health check failed with status: " + response.getStatus());
+        LOG.warning("ENTSO-E health check received HTTP " + response.getStatus());
         return false;
       } else {
         return true;
       }
     } catch (Exception e) {
-      LOG.log(Level.WARNING, e, () -> "Failed to perform health check");
+      logRequestFailure("ENTSO-E health check", e);
       return false;
     }
   }
@@ -358,8 +374,26 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
         return null;
       }
     } catch (Exception e) {
-      LOG.log(Level.WARNING, e, () -> "Failed to fetch pricing data");
+      logRequestFailure("ENTSO-E price document request", e);
       return null;
+    }
+  }
+
+  private static void logRequestFailure(String operation, Exception failure) {
+    Throwable cause = failure;
+    while (cause.getCause() != null && !(cause instanceof InterruptedIOException)) {
+      cause = cause.getCause();
+    }
+    if (cause instanceof SocketTimeoutException
+        && "Read timed out".equalsIgnoreCase(cause.getMessage())) {
+      LOG.warning(
+          operation
+              + " timed out waiting for response data. Configure the read timeout with "
+              + OR_ENTSOE_READ_TIMEOUT_MILLIS
+              + ".");
+      LOG.log(Level.FINE, failure, () -> operation + " read timeout");
+    } else {
+      LOG.log(Level.WARNING, failure, () -> operation + " failed");
     }
   }
 
@@ -674,11 +708,25 @@ public class EntsoeProtocol extends AbstractProtocol<EntsoeAgent, EntsoeAgentLin
     }
   }
 
-  protected static void initClient() {
+  protected static void initClient(Map<String, String> config) {
     synchronized (client) {
       if (client.get() == null) {
-        client.set(createClient(org.openremote.container.Container.SCHEDULED_EXECUTOR));
+        client.set(createEntsoeClient(config));
       }
     }
+  }
+
+  private static ResteasyClient createEntsoeClient(Map<String, String> config) {
+    var executor = org.openremote.container.Container.SCHEDULED_EXECUTOR;
+    if (config.containsKey(OR_ENTSOE_READ_TIMEOUT_MILLIS)) {
+      int readTimeoutMillis = getInteger(config, OR_ENTSOE_READ_TIMEOUT_MILLIS, 0);
+      if (readTimeoutMillis > 0) {
+        return createClient(executor, CONNECTION_POOL_SIZE, readTimeoutMillis, null);
+      }
+      LOG.warning(
+          OR_ENTSOE_READ_TIMEOUT_MILLIS
+              + " must be a positive integer. Using the default read timeout.");
+    }
+    return createClient(executor);
   }
 }
