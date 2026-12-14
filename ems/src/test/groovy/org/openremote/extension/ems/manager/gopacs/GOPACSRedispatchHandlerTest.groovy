@@ -26,6 +26,7 @@ import org.openremote.manager.asset.AssetProcessingService
 import org.openremote.manager.asset.AssetStorageService
 import org.openremote.manager.datapoint.AssetPredictedDatapointService
 import org.openremote.model.Container
+import org.openremote.model.attribute.AttributeEvent
 import org.openremote.model.util.ValueUtil
 import spock.lang.Specification
 
@@ -34,31 +35,34 @@ import jakarta.ws.rs.core.Response
 import java.util.concurrent.ScheduledExecutorService
 
 /**
- * Exercises announcement selection in {@link GOPACSRedispatchHandler#pollAndProcess}. The HTTP calls
- * are replaced by a recording subclass, so the tests control what GOPACS returns and see which
- * announcements reach the effectivity endpoint.
+ * Covers which announcement {@link GOPACSRedispatchHandler#pollAndProcess} selects. GOPACS is
+ * replaced by a subclass that serves fixed announcements and effectivity outcomes.
  */
 class GOPACSRedispatchHandlerTest extends Specification {
 
   static final String ASSET_ID = "gopacsAsset1"
-  static final String EAN = "871234567890123456"
+  static final String EAN = "871685920001768800"
   static final long NOW = 1_796_000_000_000L
 
-  RecordingRedispatchHandler handler
+  EmsGOPACSAsset asset
+  List<AttributeEvent> sent
+  FakeGopacsHandler handler
 
   def setupSpec() {
-    // Asset construction needs the asset model registry, which a plain Specification lacks.
+    // Asset construction needs the attribute descriptors of this extension's asset types.
     ValueUtil.initialise(null)
   }
 
   def setup() {
-    def asset = new EmsGOPACSAsset("GOPACS")
-    asset.setId(ASSET_ID)
+    asset = new EmsGOPACSAsset("gopacs").setId(ASSET_ID)
+    sent = []
     def container = Stub(Container) {
-      getConfig() >> [(GOPACSRedispatchHandler.GOPACS_REDISPATCH_API_KEY): "api-key"]
-      getService(AssetProcessingService) >> Stub(AssetProcessingService)
+      getConfig() >> [(GOPACSRedispatchHandler.GOPACS_REDISPATCH_API_KEY): "key"]
+      getService(AssetProcessingService) >> Stub(AssetProcessingService) {
+        sendAttributeEvent(_, _) >> { AttributeEvent event, String source -> sent << event }
+      }
       getService(AssetStorageService) >> Stub(AssetStorageService) {
-        find(ASSET_ID) >> asset
+        find(ASSET_ID) >> { asset }
       }
       getService(AssetPredictedDatapointService) >> Stub(AssetPredictedDatapointService)
       getService(TimerService) >> Stub(TimerService) {
@@ -66,11 +70,82 @@ class GOPACSRedispatchHandlerTest extends Specification {
       }
       getScheduledExecutor() >> Stub(ScheduledExecutorService)
     }
-    handler = new RecordingRedispatchHandler(EAN, "master", ASSET_ID, container)
+    handler = new FakeGopacsHandler(container)
   }
 
   def cleanup() {
-    handler.client.close()
+    handler.stopPolling()
+  }
+
+  def "keeps the selected announcement while it is open and lists the EAN"() {
+    given:
+    selected("b")
+    handler.announcements = [announcement("a"), announcement("b")]
+    handler.effectivities = [a: listed(), b: listed()]
+
+    when:
+    handler.pollAndProcess()
+
+    then:
+    sentValue(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.name) == "b"
+    handler.checked == ["b"]
+  }
+
+  def "selects another announcement once the selected one #reason"() {
+    given:
+    selected("b")
+    handler.announcements = open.collect { announcement(it) }
+    handler.effectivities = [a: listed(), b: new GOPACSRedispatchHandler.Effectivity.NotListed()]
+
+    when:
+    handler.pollAndProcess()
+
+    then:
+    sentValue(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.name) == "a"
+
+    where:
+    reason                    | open
+    "closes"                  | ["a"]
+    "no longer lists the EAN" | ["a", "b"]
+  }
+
+  def "keeps everything as is when the effectivity of the selected announcement cannot be checked"() {
+    given:
+    selected("b")
+    handler.announcements = [announcement("a"), announcement("b")]
+    handler.effectivities = [a: listed(), b: new GOPACSRedispatchHandler.Effectivity.Unavailable()]
+
+    when:
+    handler.pollAndProcess()
+
+    then: "only the first sight of each announcement is recorded"
+    sent*.name.unique() == [EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_HISTORY.name]
+    handler.checked == ["b"]
+  }
+
+  def "without a selection a MANDATORY announcement wins over a VOLUNTARY one"() {
+    given:
+    handler.announcements = [announcement("a"), announcement("b", "MANDATORY")]
+    handler.effectivities = [a: listed(), b: listed()]
+
+    when:
+    handler.pollAndProcess()
+
+    then:
+    sentValue(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.name) == "b"
+  }
+
+  def "a selected VOLUNTARY announcement is kept when a MANDATORY one opens"() {
+    given:
+    selected("a")
+    handler.announcements = [announcement("a"), announcement("b", "MANDATORY")]
+    handler.effectivities = [a: listed(), b: listed()]
+
+    when:
+    handler.pollAndProcess()
+
+    then:
+    sentValue(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.name) == "a"
   }
 
   def "skips announcements whose problem period has ended"() {
@@ -78,16 +153,17 @@ class GOPACSRedispatchHandlerTest extends Specification {
     // HTTP 400 MSG_PROBLEM_NOT_OPEN for them.
     given:
     handler.announcements = [
-      announcement("ended", NOW - 60_000),
-      announcement("endsNow", NOW),
-      announcement("ongoing", NOW + 60_000),
+      endingAt("ended", NOW - 60_000),
+      endingAt("endsNow", NOW),
+      endingAt("ongoing", NOW + 60_000),
     ]
+    handler.effectivities = [ongoing: listed()]
 
     when:
     handler.pollAndProcess()
 
     then:
-    handler.checkedIds == ["ongoing"]
+    handler.checked == ["ongoing"]
   }
 
   def "logs the HTTP status when the error body cannot be read"() {
@@ -112,25 +188,43 @@ class GOPACSRedispatchHandlerTest extends Specification {
     GOPACSRedispatchHandler.describeError(response) == "HTTP 400: " + "x" * 500 + "..."
   }
 
-  static AnnouncementDto announcement(String id, long problemEnd) {
-    def problemPeriod = new TimeSpanDto()
-    problemPeriod.setStartTime(problemEnd - 3_600_000)
-    problemPeriod.setEndTime(problemEnd)
+  void selected(String announcementId) {
+    asset.attributes.getOrCreate(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID).setValue(announcementId)
+  }
+
+  static AnnouncementDto announcement(String id, String complianceType = "VOLUNTARY") {
     def announcement = new AnnouncementDto()
     announcement.setId(id)
     announcement.setType(GOPACSRedispatchHandler.ANNOUNCEMENT_TYPE_CONGESTIONMANAGEMENT)
     announcement.setAnnouncementState(GOPACSRedispatchHandler.ANNOUNCEMENT_STATE_OPEN)
+    announcement.setComplianceType(complianceType)
+    return announcement
+  }
+
+  static AnnouncementDto endingAt(String id, long problemEnd) {
+    def problemPeriod = new TimeSpanDto()
+    problemPeriod.setStartTime(problemEnd - 3_600_000)
+    problemPeriod.setEndTime(problemEnd)
+    def announcement = announcement(id)
     announcement.setProblemPeriod(problemPeriod)
     return announcement
   }
 
-  static class RecordingRedispatchHandler extends GOPACSRedispatchHandler {
-    List<AnnouncementDto> announcements = []
-    List<String> checkedIds = []
+  static GOPACSRedispatchHandler.Effectivity listed() {
+    return new GOPACSRedispatchHandler.Effectivity.Listed("BUY_LOW_SELL_HIGH", [])
+  }
 
-    RecordingRedispatchHandler(
-    String contractedEan, String realm, String assetId, Container container) {
-      super(contractedEan, realm, assetId, container)
+  Object sentValue(String attributeName) {
+    return sent.findAll { it.name == attributeName }.last().value.orElse(null)
+  }
+
+  static class FakeGopacsHandler extends GOPACSRedispatchHandler {
+    List<AnnouncementDto> announcements = []
+    Map<String, GOPACSRedispatchHandler.Effectivity> effectivities = [:]
+    List<String> checked = []
+
+    FakeGopacsHandler(Container container) {
+      super(EAN, "master", ASSET_ID, container)
     }
 
     @Override
@@ -139,9 +233,9 @@ class GOPACSRedispatchHandlerTest extends Specification {
     }
 
     @Override
-    protected EanEffectivityResult checkEanEffectivity(String announcementId) {
-      checkedIds << announcementId
-      return null
+    protected GOPACSRedispatchHandler.Effectivity checkEanEffectivity(String announcementId) {
+      checked << announcementId
+      return effectivities[announcementId]
     }
   }
 }

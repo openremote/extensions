@@ -329,18 +329,27 @@ class DistroGopacsHandlerTest extends Specification {
     "bid validity end passed" | 200 | 45 | START | NOW || "bid validity end has passed"
   }
 
-  def "a failed create is recorded and nothing is tracked"() {
+  def "a failed create is recorded with its request and nothing is tracked"() {
     given:
     announcement("BUY_LOW_SELL_HIGH")
     order(SELL, 200, 45)
+    GopacsOrderRequest request = null
 
     when:
     handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_CONFIRM_ORDER.name, false, true)
 
     then:
-    1 * resource.createOrder(PORTFOLIO, _) >> { throw new WebApplicationException(403) }
+    1 * resource.createOrder(PORTFOLIO, _) >> { String portfolio, GopacsOrderRequest body ->
+      request = body
+      throw new WebApplicationException(403)
+    }
     handler.orders.isEmpty()
-    (sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY) as Map).detail == "HTTP 403"
+    def entry = sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY) as Map
+    entry.action == "CREATE_FAILED"
+    entry.detail == "HTTP 403"
+    entry.reference == request.reference()
+    entry.orderType == "SELL"
+    entry.status == null
   }
 
   def "a create that times out stays tracked as pending so polling can find it"() {
@@ -448,55 +457,43 @@ class DistroGopacsHandlerTest extends Specification {
     handler.orders.isEmpty()
   }
 
-  def "a new announcement cancels the open orders placed for the previous one"() {
+  def "an announcement that changes or closes leaves the open orders alone"() {
     given:
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID).setValue("next")
-    track(stored("open-previous", "PENDING", ANNOUNCEMENT))
-    track(stored("locked-previous", "LOCKED", ANNOUNCEMENT))
-    track(stored("open-next", "PENDING", "next"))
+    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID).setValue(current)
+    track(stored("for-previous", "SUBMITTED", ANNOUNCEMENT))
 
     when:
-    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID.name, ANNOUNCEMENT, "next")
+    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID.name, ANNOUNCEMENT, current)
 
     then:
-    1 * resource.cancelOrder(PORTFOLIO, "open-previous")
     0 * resource.cancelOrder(*_)
-    handler.orders.keySet() == ["locked-previous", "open-next"] as Set
+    handler.orders.keySet() == ["for-previous"] as Set
+
+    where:
+    current << ["next", null]
   }
 
-  def "an announcement change cancels against the asset's current announcement, not the event's"() {
-    given: "the asset already moved on to the next announcement when the older change runs"
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID).setValue("latest")
-    track(stored("for-middle", "SUBMITTED", "middle"))
-    track(stored("for-latest", "SUBMITTED", "latest"))
+  def "a poll leaves the open orders of another announcement alone"() {
+    given:
+    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID).setValue(current)
+    track(stored("open", "SUBMITTED", ANNOUNCEMENT))
 
     when:
-    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID.name, ANNOUNCEMENT, "middle")
+    handler.pollOrders()
 
     then:
-    1 * resource.cancelOrder(PORTFOLIO, "for-middle")
-    0 * resource.cancelOrder(*_)
-    handler.orders.keySet() == ["for-latest"] as Set
+    1 * resource.getOrder(PORTFOLIO, "open") >> stored("open", "SUBMITTED", ANNOUNCEMENT)
+    0 * resource._
+    handler.orders.keySet() == ["open"] as Set
+
+    where:
+    current << ["next", null]
   }
 
-  def "a closed announcement cancels every open order"() {
-    given: "no current announcement"
-    track(stored("a", "PENDING", ANNOUNCEMENT))
-    track(stored("b", "SUBMITTED", "older"))
-
-    when:
-    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID.name, ANNOUNCEMENT, null)
-
-    then:
-    1 * resource.cancelOrder(PORTFOLIO, "a")
-    1 * resource.cancelOrder(PORTFOLIO, "b")
-    handler.orders.isEmpty()
-    (sentValue(EmsDistroEnergyAsset.GOPACS_ORDERS) as Map).isEmpty()
-  }
-
-  def "a poll does not cancel an order it could not refresh"() {
-    given: "no current announcement"
+  def "a poll does not retry a cancel for an order it could not refresh"() {
+    given:
     track(stored("unreachable", "SUBMITTED", ANNOUNCEMENT))
+    handler.cancelRequested.add("unreachable")
 
     when:
     handler.pollOrders()
@@ -507,49 +504,6 @@ class DistroGopacsHandlerTest extends Specification {
     }
     0 * resource._
     sent.findAll { it.name == EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY.name }.isEmpty()
-  }
-
-  def "a poll cancels the open orders of an announcement that closed"() {
-    given: "no current announcement"
-    track(stored("open", "SUBMITTED", ANNOUNCEMENT))
-    track(stored("locked", "SUBMITTED", ANNOUNCEMENT))
-
-    when:
-    handler.pollOrders()
-
-    then:
-    1 * resource.getOrder(PORTFOLIO, "open") >> stored("open", "SUBMITTED", ANNOUNCEMENT)
-    1 * resource.getOrder(PORTFOLIO, "locked") >> stored("locked", "LOCKED", ANNOUNCEMENT)
-    1 * resource.cancelOrder(PORTFOLIO, "open")
-    1 * resource.listSettlements(PORTFOLIO, "open") >> []
-    0 * resource._
-    handler.orders.keySet() == ["locked"] as Set
-    (sentValue(EmsDistroEnergyAsset.GOPACS_ORDERS) as Map).keySet() == ["locked"] as Set
-  }
-
-  def "a poll retries a cancel that failed when the announcement changed"() {
-    given:
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID).setValue("next")
-    track(stored("previous", "SUBMITTED", ANNOUNCEMENT))
-    track(stored("current", "SUBMITTED", "next"))
-
-    when:
-    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID.name, ANNOUNCEMENT, "next")
-
-    then:
-    1 * resource.cancelOrder(PORTFOLIO, "previous") >> { throw new WebApplicationException(500) }
-    handler.orders.keySet() == ["previous", "current"] as Set
-
-    when:
-    handler.pollOrders()
-
-    then:
-    1 * resource.getOrder(PORTFOLIO, "previous") >> stored("previous", "SUBMITTED", ANNOUNCEMENT)
-    1 * resource.getOrder(PORTFOLIO, "current") >> stored("current", "SUBMITTED", "next")
-    1 * resource.cancelOrder(PORTFOLIO, "previous")
-    1 * resource.listSettlements(PORTFOLIO, "previous") >> []
-    0 * resource._
-    handler.orders.keySet() == ["current"] as Set
   }
 
   def "the cancel flag cancels every open order and is reset"() {

@@ -186,11 +186,12 @@ sequenceDiagram
 ```
 
 **Selection rules:** per poll, the handler keeps only `CONGESTIONMANAGEMENT` / `ANNOUNCEMENT_OPEN` announcements whose
-problem period has not ended and where the contracted EAN appears in some EAN-effectivity category, then prefers
-`MANDATORY` over `VOLUNTARY` compliance type when more than one matches. GOPACS keeps listing announcements as open after
-their problem period ends, but its effectivity endpoint rejects them with HTTP 400 `MSG_PROBLEM_NOT_OPEN`, so the handler
-skips them before the effectivity check. An announcement whose bid window has closed stays eligible until its problem
-period ends.
+problem period has not ended and where the contracted EAN appears in some EAN-effectivity category. GOPACS keeps listing
+announcements as open after their problem period ends, but its effectivity endpoint rejects them with HTTP 400
+`MSG_PROBLEM_NOT_OPEN`, so the handler skips them before the effectivity check. An announcement whose bid window has
+closed stays eligible until its problem period ends. The contracted EAN can be in several open announcements at once, so
+the selected announcement stays selected while it is open and still lists the EAN, even when a `MANDATORY` one opens.
+Only then does the handler select another, preferring `MANDATORY` over `VOLUNTARY` when more than one matches.
 
 ### Configuration
 
@@ -239,12 +240,13 @@ are read-only.
 
 - The polling interval is clamped to a minimum of 5 minutes because GOPACS recommends spacing requests at least that far
   apart.
-- HTTP errors and exceptions on the announcements endpoint **skip the poll and preserve current attributes**, so
-  transient API hiccups do not flap the bid status. Any _successful_ poll (HTTP 200) that yields no announcement
-  selected for the contracted EAN clears the active announcement and resets `redispatchBidStatus` to `NONE`. That covers
-  four cases: the response is empty, the response has announcements but none are open `CONGESTIONMANAGEMENT`, every
-  open one has a problem period that has ended, or the contracted EAN is not listed in the EAN-effectivity categories of
-  the rest. Only a failed fetch (HTTP error / exception) leaves the previous announcement untouched.
+- HTTP errors and exceptions on the announcements endpoint, or on the EAN-effectivity check of the selected
+  announcement, **skip the poll and preserve current attributes**, so transient API hiccups do not flap the bid status.
+  Any other poll that yields no announcement selected for the contracted EAN clears the active announcement and resets
+  `redispatchBidStatus` to `NONE`. That covers four cases: the response is empty, the response has announcements but
+  none are open `CONGESTIONMANAGEMENT`, every open one has a problem period that has ended, or the contracted EAN is not
+  listed in the EAN-effectivity categories of the rest. An announcement whose effectivity check fails counts as not
+  listing the EAN, unless it is the selected one.
 - A _persistent_ non-200 (e.g. an invalid API key returning 401, or a sustained outage) keeps the previously selected
   announcement on screen indefinitely. If `redispatchLastPoll` falls behind the configured interval, check the manager
   logs for `Failed to fetch announcements: HTTP …` (warning, with the start of the error body when GOPACS sent one) or

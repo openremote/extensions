@@ -121,7 +121,8 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   private static EmsDistroEnergyAsset gopacsAsset(Boolean enabled, String portfolio = "portfolio-a") {
     def asset = new EmsDistroEnergyAsset("distro").setId(ASSET_ID).setParentId(PARENT_ID)
             .setGopacsEnabled(enabled)
-    asset.setPortfolio(portfolio)
+            .setGopacsPortfolio(portfolio)
+    asset.setPortfolio("day-ahead-portfolio")
     return asset
   }
 
@@ -269,27 +270,27 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     createdGopacsHandlers[1].deployCount == 1
   }
 
-  def "writing the portfolio attribute starts and restarts the GOPACS order handler"() {
-    given: "an enabled asset saved without a portfolio, so no handler runs yet"
+  def "writing the gopacsPortfolio attribute starts and restarts the GOPACS order handler"() {
+    given: "an enabled asset saved without a gopacsPortfolio, so no handler runs yet"
     def asset = gopacsAsset(true, null)
     assetStorageService.find(ASSET_ID) >> asset
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
     assert createdGopacsHandlers.isEmpty()
 
-    when: "the portfolio is written as an attribute, as the UI does"
-    asset.setPortfolio("portfolio-a")
+    when: "the gopacsPortfolio is written as an attribute, as the UI does"
+    asset.setGopacsPortfolio("portfolio-a")
     service.processAttributeEventEmsDistroEnergyAsset(
-            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.PORTFOLIO.name, "portfolio-a"))
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.GOPACS_PORTFOLIO.name, "portfolio-a"))
 
     then: "a handler starts under it"
     createdGopacsHandlers.size() == 1
     createdGopacsHandlers[0].portfolio == "portfolio-a"
     createdGopacsHandlers[0].deployCount == 1
 
-    when: "the portfolio attribute changes"
-    asset.setPortfolio("portfolio-b")
+    when: "the gopacsPortfolio attribute changes"
+    asset.setGopacsPortfolio("portfolio-b")
     service.processAttributeEventEmsDistroEnergyAsset(
-            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.PORTFOLIO.name, "portfolio-b"))
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.GOPACS_PORTFOLIO.name, "portfolio-b"))
 
     then: "the old handler cancels its open orders and a new one takes over"
     createdGopacsHandlers[0].undeployCalls == [true]
@@ -298,7 +299,24 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     createdGopacsHandlers[1].deployCount == 1
   }
 
-  def "no GOPACS order handler starts without a portfolio"() {
+  def "the GOPACS order handler ignores the day-ahead portfolio"() {
+    given:
+    def asset = gopacsAsset(true, "slimstrandnet")
+    assetStorageService.find(ASSET_ID) >> asset
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+
+    when: "the day-ahead portfolio is written as an attribute"
+    asset.setPortfolio("slimstrandnet_telemetry_ami")
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.PORTFOLIO.name, "slimstrandnet_telemetry_ami"))
+
+    then: "the GOPACS order handler keeps running under its own portfolio"
+    createdGopacsHandlers.size() == 1
+    createdGopacsHandlers[0].portfolio == "slimstrandnet"
+    createdGopacsHandlers[0].undeployCalls.isEmpty()
+  }
+
+  def "no GOPACS order handler starts without a gopacsPortfolio"() {
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, portfolio)))
 

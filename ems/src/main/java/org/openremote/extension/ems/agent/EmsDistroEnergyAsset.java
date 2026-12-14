@@ -34,6 +34,10 @@ import org.openremote.model.value.ValueType.ObjectMap;
 @Entity
 public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
 
+  /**
+   * Portfolio the day-ahead forecast is submitted under: the Distro portfolio followed by the
+   * subportfolio, e.g. {@code slimstrandnet_telemetry_ami}.
+   */
   public static final AttributeDescriptor<String> PORTFOLIO =
       new AttributeDescriptor<>("portfolio", ValueType.TEXT);
 
@@ -51,6 +55,13 @@ public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
 
   public static final AttributeDescriptor<Boolean> GOPACS_ENABLED =
       new AttributeDescriptor<>("gopacsEnabled", ValueType.BOOLEAN);
+
+  /**
+   * Portfolio GOPACS orders are placed under: the Distro portfolio alone, e.g. {@code
+   * slimstrandnet}, as Distro identifies the entities within it by EAN.
+   */
+  public static final AttributeDescriptor<String> GOPACS_PORTFOLIO =
+      new AttributeDescriptor<>("gopacsPortfolio", ValueType.TEXT);
 
   // --- GOPACS orders: announcement inputs, copied from the EmsGOPACSAsset with the same parent ---
 
@@ -161,6 +172,10 @@ public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
     return getAttributes().getValue(GOPACS_ENABLED);
   }
 
+  public Optional<String> getGopacsPortfolio() {
+    return getAttributes().getValue(GOPACS_PORTFOLIO);
+  }
+
   public Optional<String> getGopacsEan() {
     return getAttributes().getValue(GOPACS_EAN);
   }
@@ -205,6 +220,11 @@ public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
 
   public EmsDistroEnergyAsset setGopacsEnabled(Boolean enabled) {
     getAttributes().getOrCreate(GOPACS_ENABLED).setValue(enabled);
+    return this;
+  }
+
+  public EmsDistroEnergyAsset setGopacsPortfolio(String portfolio) {
+    getAttributes().getOrCreate(GOPACS_PORTFOLIO).setValue(portfolio);
     return this;
   }
 
