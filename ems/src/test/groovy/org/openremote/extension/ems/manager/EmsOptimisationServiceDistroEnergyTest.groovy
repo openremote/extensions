@@ -76,7 +76,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     // Saving a Distro asset looks for a GOPACS sibling to copy the announcement inputs from.
     assetStorageService.findAll(_) >> []
 
-    handlerConfig = [(DistroEnergyHandler.DISTRO_ENERGY_CLIENT_KEY): "test-key"]
+    handlerConfig = [:]
     def handlerContainer = Stub(Container) {
       getConfig() >> { handlerConfig }
       getService(TimerService) >> Stub(TimerService)
@@ -100,9 +100,9 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     service.distroEnergyHandlerFactory = new DistroEnergyHandler.Factory(handlerContainer) {
               @Override
               DistroEnergyHandler createHandler(
-                      String assetId, AttributeRef powerNetAttributeRef, String portfolio) {
+                      String assetId, AttributeRef powerNetAttributeRef, String portfolio, String clientKey) {
                 def handler = new RecordingDistroEnergyHandler(
-                        assetId, powerNetAttributeRef, portfolio, handlerContainer)
+                        assetId, powerNetAttributeRef, portfolio, clientKey, handlerContainer)
                 createdHandlers << handler
                 return handler
               }
@@ -126,8 +126,9 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     return asset
   }
 
-  private static EmsDistroEnergyAsset distroAsset(String portfolio = "portfolio-a") {
+  private static EmsDistroEnergyAsset distroAsset(String portfolio = "portfolio-a", String clientKey = "key-a") {
     def asset = new EmsDistroEnergyAsset("distro").setId(ASSET_ID).setParentId(PARENT_ID)
+            .setClientKey(clientKey)
     asset.setPortfolio(portfolio)
     return asset
   }
@@ -141,9 +142,50 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
 
-    then:
+    then: "it submits with the asset's own client key"
     createdHandlers.size() == 1
     createdHandlers[0].deployCount == 1
+    createdHandlers[0].clientKey == "key-a"
+  }
+
+  def "no handler starts without a clientKey on the asset"() {
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a", clientKey)))
+
+    then:
+    noExceptionThrown()
+    createdHandlers.isEmpty()
+
+    where:
+    clientKey << [null, "  "]
+  }
+
+  def "writing the clientKey attribute restarts the handler with the new key"() {
+    given:
+    def asset = distroAsset()
+    assetStorageService.find(ASSET_ID) >> asset
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    def original = createdHandlers[0]
+
+    when: "the clientKey is written as an attribute, as the UI does"
+    asset.setClientKey("key-b")
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, "key-b"))
+
+    then: "the old handler stops and a new one submits with the new key"
+    original.undeployCount == 1
+    createdHandlers.size() == 2
+    createdHandlers[1].clientKey == "key-b"
+    createdHandlers[1].deployCount == 1
+
+    when: "the clientKey is cleared"
+    asset.setClientKey(null)
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, null))
+
+    then: "the handler stops and none replaces it"
+    createdHandlers[1].undeployCount == 1
+    createdHandlers.size() == 2
   }
 
   def "DELETE undeploys the handler keyed by asset id, not portfolio"() {
@@ -185,7 +227,6 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
     where:
     label | key | value
-    "blank client key" | DistroEnergyHandler.DISTRO_ENERGY_CLIENT_KEY | "  "
     "zero interval" | DistroEnergyHandler.DISTRO_ENERGY_REQUEST_INTERVAL | "0"
     "negative interval" | DistroEnergyHandler.DISTRO_ENERGY_REQUEST_INTERVAL | "-5"
     "non-numeric interval" | DistroEnergyHandler.DISTRO_ENERGY_REQUEST_INTERVAL | "hourly"
@@ -361,8 +402,8 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     int undeployCount = 0
 
     RecordingDistroEnergyHandler(
-    String assetId, AttributeRef powerNetAttributeRef, String portfolio, Container container) {
-      super(assetId, powerNetAttributeRef, portfolio, container)
+    String assetId, AttributeRef powerNetAttributeRef, String portfolio, String clientKey, Container container) {
+      super(assetId, powerNetAttributeRef, portfolio, clientKey, container)
     }
 
     @Override

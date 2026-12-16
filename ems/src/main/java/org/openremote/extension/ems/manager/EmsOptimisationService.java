@@ -547,6 +547,16 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       return;
     }
 
+    List<String> missing =
+        missingCredentials(distroEnergyAsset, List.of(EmsDistroEnergyAsset.CLIENT_KEY));
+    if (!missing.isEmpty()) {
+      LOG.warning(
+          String.format(
+              "Unable to deploy Distro Energy for portfolio '%s'; asset '%s' has no %s",
+              portfolio, assetId, String.join(", ", missing)));
+      return;
+    }
+
     // The forecast being submitted is the parent optimization asset's net power.
     String energyOptimisationAssetId = distroEnergyAsset.getParentId();
     if (energyOptimisationAssetId == null) {
@@ -582,10 +592,11 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
               assetId,
               new AttributeRef(
                   energyOptimisationAssetId, EmsEnergyOptimisationAsset.POWER_NET.getName()),
-              portfolio);
+              portfolio,
+              distroEnergyAsset.getClientKey().orElseThrow());
     } catch (Exception e) {
-      // A missing client key, an invalid request interval or an unusable base URL must not take
-      // down the rest of the EMS service.
+      // An invalid request interval or an unusable base URL must not take down the rest of the EMS
+      // service.
       LOG.log(Level.SEVERE, "Failed to deploy Distro Energy for portfolio: " + portfolio, e);
       return;
     }
@@ -594,6 +605,20 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     distroEnergyHandlerMap.put(assetId, handler);
     handler.deploy();
     LOG.fine("Deployed Distro Energy for portfolio: " + portfolio);
+  }
+
+  /**
+   * Names of the credential attributes the asset leaves blank. Credentials live on the asset alone,
+   * so each realm brings its own, and a handler is not started while one is missing.
+   */
+  private static List<String> missingCredentials(
+      Asset<?> asset, List<AttributeDescriptor<String>> credentials) {
+    return credentials.stream()
+        .filter(
+            descriptor ->
+                asset.getAttributes().getValue(descriptor).filter(v -> !v.isBlank()).isEmpty())
+        .map(AttributeDescriptor::getName)
+        .toList();
   }
 
   private void stopDistroEnergyHandler(String assetId) {
@@ -1115,19 +1140,12 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
     String attributeName = attributeEvent.getName();
 
-    if (attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())) {
-      attributeEvent
-          .getOldValue(String.class)
-          .ifPresent(
-              oldPortfolio -> {
-                stopDistroEnergyHandler(assetId);
-              });
-      attributeEvent
-          .getValue(String.class)
-          .ifPresent(
-              portfolio -> {
-                startDistroEnergyHandler(emsDistroEnergyAsset);
-              });
+    // Restarted rather than updated in place: the handler holds both for its lifetime, and the
+    // start validates them again.
+    if (attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())
+        || attributeName.equals(EmsDistroEnergyAsset.CLIENT_KEY.getName())) {
+      stopDistroEnergyHandler(assetId);
+      startDistroEnergyHandler(emsDistroEnergyAsset);
     }
 
     // The GOPACS order handler only runs under a gopacsPortfolio, so writing it has to start,

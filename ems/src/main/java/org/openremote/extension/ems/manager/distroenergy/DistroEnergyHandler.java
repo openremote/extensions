@@ -61,7 +61,6 @@ import org.openremote.model.value.AttributeDescriptor;
 public class DistroEnergyHandler {
 
   private static final Logger LOG = SyslogCategory.getLogger(API, DistroEnergyHandler.class);
-  public static final String DISTRO_ENERGY_CLIENT_KEY = "DISTRO_ENERGY_CLIENT_KEY";
   public static final String DISTRO_ENERGY_BASE_URL = "DISTRO_ENERGY_BASE_URL";
   public static final String DISTRO_ENERGY_BASE_URL_DEFAULT =
       "https://ibt.prod.distro.energy/api/v1";
@@ -111,16 +110,25 @@ public class DistroEnergyHandler {
     }
 
     public DistroEnergyHandler createHandler(
-        String assetId, AttributeRef powerNetAttributeRef, String portfolio) {
-      return new DistroEnergyHandler(assetId, powerNetAttributeRef, portfolio, container);
+        String assetId, AttributeRef powerNetAttributeRef, String portfolio, String clientKey) {
+      return new DistroEnergyHandler(
+          assetId, powerNetAttributeRef, portfolio, clientKey, container);
     }
   }
 
+  /**
+   * @param clientKey the asset's own client key, see {@link EmsDistroEnergyAsset#CLIENT_KEY}.
+   */
   public DistroEnergyHandler(
-      String assetId, AttributeRef powerNetAttributeRef, String portfolio, Container container) {
+      String assetId,
+      AttributeRef powerNetAttributeRef,
+      String portfolio,
+      String clientKey,
+      Container container) {
     this.assetId = assetId;
     this.powerNetAttributeRef = powerNetAttributeRef;
     this.portfolio = portfolio;
+    this.clientKey = clientKey;
 
     this.timerService = container.getService(TimerService.class);
     this.scheduledExecutorService = container.getScheduledExecutor();
@@ -141,12 +149,6 @@ public class DistroEnergyHandler {
                 .getConfig()
                 .getOrDefault(
                     DISTRO_ENERGY_REQUEST_INTERVAL, DISTRO_ENERGY_REQUEST_INTERVAL_DEFAULT));
-    this.clientKey = container.getConfig().get(DISTRO_ENERGY_CLIENT_KEY);
-
-    if (clientKey == null || clientKey.isBlank()) {
-      throw new RuntimeException(
-          DISTRO_ENERGY_CLIENT_KEY + " not defined, cannot use Distro Energy.");
-    }
     // Checked here rather than left to deploy(), where scheduleAtFixedRate would reject it outside
     // the caller's handling of construction failures.
     if (requestIntervalMinutes <= 0) {
