@@ -21,20 +21,18 @@ To participate in GOPACS flex trading through OpenRemote, you need the following
 1. **GOPACS account** — Register as a Trading Company at [gopacs.eu](https://www.gopacs.eu/)
 2. **OAuth2 client credentials** (`client_id` and `client_secret`) —
    See [OAuth2 Client Credentials for API Clients](https://www.gopacs.eu/wp-content/uploads/2025/12/GOPACS-OAuth2-Client-credentials-for-API-Clients-03-12-2025.pdf)
-3. **Signing key pair** — An Ed25519 private key file for signing UFTP messages. The corresponding public key must be
-   registered with GOPACS
+3. **Signing key pair** — A Base64 encoded Ed25519 private key for signing UFTP messages. The corresponding public key
+   must be registered with GOPACS
 4. **Contracted EAN** — The EAN (European Article Number) identifying your grid connection point, as agreed with your
    DSO
 
 #### Configuration
 
-The following environment variables must be set on the OpenRemote manager:
+The following optional environment variables apply to every GOPACS asset on the manager. The credentials go on the
+asset, see [Asset Setup](#asset-setup).
 
 | Variable                          | Required | Description                                                                                                    |
 | --------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- |
-| `GOPACS_PRIVATE_KEY_FILE`         | Yes      | File path to the Ed25519 private key for signing UFTP messages                                                 |
-| `GOPACS_CLIENT_ID`                | Yes      | OAuth2 client ID from GOPACS                                                                                   |
-| `GOPACS_CLIENT_SECRET`            | Yes      | OAuth2 client secret from GOPACS                                                                               |
 | `GOPACS_PARTICIPANT_URL`          | No       | Address book base URL (default: `https://clc-message-broker.gopacs-services.eu`)                               |
 | `GOPACS_OAUTH2_URL`               | No       | OAuth2 token endpoint (default: `https://auth.gopacs-services.eu/realms/gopacs/protocol/openid-connect/token`) |
 | `GOPACS_RESPONSE_DELAY_SECONDS`   | No       | Delay before auto-responding to messages (default: `10`)                                                       |
@@ -42,8 +40,38 @@ The following environment variables must be set on the OpenRemote manager:
 
 #### Asset Setup
 
-In OpenRemote, create an `Ems GOPACS Asset` as a child of an `Ems Energy Optimisation Asset` and set the `contractedEAN`
-attribute to your grid connection's EAN.
+In OpenRemote, create an `Ems GOPACS Asset` as a child of an `Ems Energy Optimisation Asset` and set these attributes:
+
+| Attribute       | Value Type    | Purpose                                                                                     |
+| --------------- | ------------- | ------------------------------------------------------------------------------------------- |
+| `contractedEAN` | Text          | Your grid connection's EAN                                                                  |
+| `clientId`      | Text          | OAuth2 client ID from GOPACS                                                                |
+| `clientSecret`  | Text (secret) | OAuth2 client secret from GOPACS                                                            |
+| `privateKey`    | Text (secret) | Base64 Ed25519 private key that signs UFTP messages, the key itself rather than a file path |
+
+The handler does not start while any of them is blank, and logs a warning naming the missing attributes. Changing a
+credential redeploys the handler, which drops UFTP conversations still waiting on a delayed response or FlexOffer.
+
+Each asset carries its own credentials, so every realm on a manager acts as its own GOPACS participant. The UI conceals
+the secret attributes, but they are still attribute values: anyone in the realm who may read the asset can fetch them
+through the API. Only give read access to a GOPACS asset to users who may see its credentials, for example by making
+other users restricted and not linking the asset to them.
+
+#### Upgrading Existing Installations
+
+Before per-asset credentials, every GOPACS asset used the `GOPACS_CLIENT_ID`, `GOPACS_CLIENT_SECRET`,
+`GOPACS_PRIVATE_KEY_FILE` and `GOPACS_REDISPATCH_API_KEY` environment variables. The manager no longer reads them. The
+migration `V20261216_02__AddCredentialAttributes.sql` adds `clientId`, `clientSecret`, `privateKey` and
+`redispatchApiKey` to every existing asset, empty, because SQL cannot read the environment. Until an operator fills them
+in, the UFTP handler and the redispatch poller of that asset do not start. To upgrade a manager:
+
+1. Collect each realm's GOPACS OAuth2 client, signing key and redispatch API key. For `privateKey`, paste the contents
+   of the file `GOPACS_PRIVATE_KEY_FILE` pointed to.
+2. After deploying, enter the credentials on each `Ems GOPACS Asset`. Edit mode of the asset viewer lists every
+   attribute, so this works before the viewer config has the new panel entries.
+3. Check the manager log for the deployed GOPACS handler and redispatch poller of each EAN, without missing-credential
+   warnings, and that `redispatchLastPoll` updates within the poll interval.
+4. Remove the obsolete environment variables and the key file from the deployment.
 
 ### Developer Guide
 
@@ -119,8 +147,8 @@ Processing steps:
 
 - **Inbound messages**: Verified using the DSO's public key, fetched from the GOPACS address book (
   `GET /v2/participants/DSO?contractedEan=<EAN>`) and cached in memory
-- **Outbound messages**: Signed with the private key from `GOPACS_PRIVATE_KEY_FILE`, delivered with an OAuth2 Bearer
-  token obtained via client credentials flow from the GOPACS Keycloak instance
+- **Outbound messages**: Signed with the asset's `privateKey`, delivered with an OAuth2 Bearer token obtained via client
+  credentials flow from the GOPACS Keycloak instance with the asset's `clientId` and `clientSecret`
 
 #### ISP Handling
 
@@ -200,39 +228,40 @@ Only then does the handler select another, preferring `MANDATORY` over `VOLUNTAR
 
 ### Configuration
 
-| Variable                                  | Required | Description                                                                                                                                                |
-| ----------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GOPACS_REDISPATCH_API_KEY`               | Yes      | API key from GOPACS UI (User Menu > Settings > Generate API-key); required to resolve EAN effectivity per announcement. Polling will not start without it. |
-| `GOPACS_REDISPATCH_URL`                   | No       | Base URL for the Redispatch API (default: `https://idcons.gopacs-services.eu`)                                                                             |
-| `GOPACS_REDISPATCH_POLL_INTERVAL_MINUTES` | No       | Polling interval in minutes (default: `5`, minimum: `5`)                                                                                                   |
+| Variable                                  | Required | Description                                                                    |
+| ----------------------------------------- | -------- | ------------------------------------------------------------------------------ |
+| `GOPACS_REDISPATCH_URL`                   | No       | Base URL for the Redispatch API (default: `https://idcons.gopacs-services.eu`) |
+| `GOPACS_REDISPATCH_POLL_INTERVAL_MINUTES` | No       | Polling interval in minutes (default: `5`, minimum: `5`)                       |
 
 ### Asset attributes
 
-On the `EMS GOPACS Asset` set the **`redispatchEnabled`** to `true` to start polling for announcements. The user can set the `redispatchBidPrice` and `redispatchConfirmBid`. All status, bid-suggestion and history attributes
-are read-only.
+On the `EMS GOPACS Asset` set **`redispatchApiKey`** and then **`redispatchEnabled`** to `true` to start polling for
+announcements. The user can set the `redispatchBidPrice` and `redispatchConfirmBid`. All status, bid-suggestion and
+history attributes are read-only.
 
-| Group         | Attribute                         | Value Type  | Units   | Read-only | Purpose                                                                                                                                                                                                                                              |
-| ------------- | --------------------------------- | ----------- | ------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Configuration | `redispatchEnabled`               | Boolean     | -       |           | Turn redispatch on/off                                                                                                                                                                                                                               |
-| Announcement  | `redispatchAnnouncementId`        | Text        | -       | ✓         | ID of the currently selected announcement, if any.                                                                                                                                                                                                   |
-| Announcement  | `redispatchComplianceType`        | Text        | -       | ✓         | `MANDATORY` or `VOLUNTARY`.                                                                                                                                                                                                                          |
-| Announcement  | `redispatchAnnouncementMessage`   | Text        | -       | ✓         | Free-text description from the DSO.                                                                                                                                                                                                                  |
-| Announcement  | `redispatchStartTime`             | Timestamp   | -       | ✓         | Start of the order window: the effective spans, or the problem period when GOPACS gives no span times.                                                                                                                                               |
-| Announcement  | `redispatchEndTime`               | Timestamp   | -       | ✓         | End of the order window, see `redispatchStartTime`.                                                                                                                                                                                                  |
-| Announcement  | `redispatchBidValidityEnd`        | Timestamp   | -       | ✓         | Latest moment a bid can still be submitted for this announcement.                                                                                                                                                                                    |
-| Announcement  | `redispatchRequestedPower`        | Number      | kW      | ✓         | Remaining problem profile, written as predicted data points (15-min ISP grid, 7-day retention).                                                                                                                                                      |
-| Announcement  | `redispatchEanEffectivity`        | Text        | -       | ✓         | Effectivity category in which the contracted EAN was matched (e.g. `BUY_LOW_SELL_HIGH`).                                                                                                                                                             |
-| Announcement  | `redispatchEanEffectivityPeriods` | Text        | -       | ✓         | The contracted EAN's category per time span GOPACS returned, in time order and Dutch time, one line each (e.g. `2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH`). Spans can differ when the grid topology changes during the problem period. |
-| Announcement  | `redispatchRequestAreaBuy`        | Text        | -       | ✓         | DSO-supplied area description for buy orders.                                                                                                                                                                                                        |
-| Announcement  | `redispatchRequestAreaSell`       | Text        | -       | ✓         | DSO-supplied area description for sell orders.                                                                                                                                                                                                       |
-| Announcement  | `redispatchLastPoll`              | timestamp   | -       | ✓         | Timestamp of the last completed poll cycle (only updated when the API responded).                                                                                                                                                                    |
-| Bid           | `redispatchBidPrice`              | Number      | EUR/MWh |           | Operator-supplied bid price.                                                                                                                                                                                                                         |
-| Bid           | `redispatchSuggestedPower`        | Number      | kW      | ✓         | _Not yet populated — pending bid pricing strategy follow-up._                                                                                                                                                                                        |
-| Bid           | `redispatchSuggestedVolume`       | Number      | kWh     | ✓         | _Not yet populated — pending bid pricing strategy follow-up._                                                                                                                                                                                        |
-| Workflow      | `redispatchConfirmBid`            | Boolean     | -       |           | Set to `true` to confirm the active bid. Handler resets it after processing.                                                                                                                                                                         |
-| Workflow      | `redispatchBidStatus`             | Text        | -       | ✓         | Bid status: <br/>- `NONE` no active announcement<br/>- `PENDING_CONFIRMATION` operator action required<br/> - `CONFIRMED` bid logged (and, in future, sent to the trading platform)                                                                  |
-| History       | `redispatchAnnouncementHistory`   | JSON object | -       | ✓         | Last polled announcement, see attribute history for announcement history.                                                                                                                                                                            |
-| History       | `redispatchBidHistory`            | JSON object | -       | ✓         | Last confirmed bid, see attribute history for confirmed bid history.                                                                                                                                                                                 |
+| Group         | Attribute                         | Value Type    | Units   | Read-only | Purpose                                                                                                                                                                                                                                              |
+| ------------- | --------------------------------- | ------------- | ------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Configuration | `redispatchEnabled`               | Boolean       | -       |           | Turn redispatch on/off                                                                                                                                                                                                                               |
+| Configuration | `redispatchApiKey`                | Text (secret) | -       |           | API key from the GOPACS UI (User Menu > Settings > Generate API-key), used to resolve EAN effectivity per announcement. Polling does not start without it. Changing it restarts the poller.                                                          |
+| Announcement  | `redispatchAnnouncementId`        | Text          | -       | ✓         | ID of the currently selected announcement, if any.                                                                                                                                                                                                   |
+| Announcement  | `redispatchComplianceType`        | Text          | -       | ✓         | `MANDATORY` or `VOLUNTARY`.                                                                                                                                                                                                                          |
+| Announcement  | `redispatchAnnouncementMessage`   | Text          | -       | ✓         | Free-text description from the DSO.                                                                                                                                                                                                                  |
+| Announcement  | `redispatchStartTime`             | Timestamp     | -       | ✓         | Start of the order window: the effective spans, or the problem period when GOPACS gives no span times.                                                                                                                                               |
+| Announcement  | `redispatchEndTime`               | Timestamp     | -       | ✓         | End of the order window, see `redispatchStartTime`.                                                                                                                                                                                                  |
+| Announcement  | `redispatchBidValidityEnd`        | Timestamp     | -       | ✓         | Latest moment a bid can still be submitted for this announcement.                                                                                                                                                                                    |
+| Announcement  | `redispatchRequestedPower`        | Number        | kW      | ✓         | Remaining problem profile, written as predicted data points (15-min ISP grid, 7-day retention).                                                                                                                                                      |
+| Announcement  | `redispatchEanEffectivity`        | Text          | -       | ✓         | Effectivity category in which the contracted EAN was matched (e.g. `BUY_LOW_SELL_HIGH`).                                                                                                                                                             |
+| Announcement  | `redispatchEanEffectivityPeriods` | Text          | -       | ✓         | The contracted EAN's category per time span GOPACS returned, in time order and Dutch time, one line each (e.g. `2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH`). Spans can differ when the grid topology changes during the problem period. |
+| Announcement  | `redispatchRequestAreaBuy`        | Text          | -       | ✓         | DSO-supplied area description for buy orders.                                                                                                                                                                                                        |
+| Announcement  | `redispatchRequestAreaSell`       | Text          | -       | ✓         | DSO-supplied area description for sell orders.                                                                                                                                                                                                       |
+| Announcement  | `redispatchLastPoll`              | timestamp     | -       | ✓         | Timestamp of the last completed poll cycle (only updated when the API responded).                                                                                                                                                                    |
+| Bid           | `redispatchBidPrice`              | Number        | EUR/MWh |           | Operator-supplied bid price.                                                                                                                                                                                                                         |
+| Bid           | `redispatchSuggestedPower`        | Number        | kW      | ✓         | _Not yet populated — pending bid pricing strategy follow-up._                                                                                                                                                                                        |
+| Bid           | `redispatchSuggestedVolume`       | Number        | kWh     | ✓         | _Not yet populated — pending bid pricing strategy follow-up._                                                                                                                                                                                        |
+| Workflow      | `redispatchConfirmBid`            | Boolean       | -       |           | Set to `true` to confirm the active bid. Handler resets it after processing.                                                                                                                                                                         |
+| Workflow      | `redispatchBidStatus`             | Text          | -       | ✓         | Bid status: <br/>- `NONE` no active announcement<br/>- `PENDING_CONFIRMATION` operator action required<br/> - `CONFIRMED` bid logged (and, in future, sent to the trading platform)                                                                  |
+| History       | `redispatchAnnouncementHistory`   | JSON object   | -       | ✓         | Last polled announcement, see attribute history for announcement history.                                                                                                                                                                            |
+| History       | `redispatchBidHistory`            | JSON object   | -       | ✓         | Last confirmed bid, see attribute history for confirmed bid history.                                                                                                                                                                                 |
 
 ### Operator Workflow (Pilot Phase)
 
@@ -257,8 +286,8 @@ are read-only.
   announcement on screen indefinitely. If `redispatchLastPoll` falls behind the configured interval, check the manager
   logs for `Failed to fetch announcements: HTTP …` (warning, with the start of the error body when GOPACS sent one) or
   `Error fetching announcements` (severe).
-- The handler **refuses to start** (logs `SEVERE`) when `GOPACS_REDISPATCH_API_KEY` is unset — without it there is no
-  way to resolve EAN effectivity per announcement.
+- The handler **does not start** (logs a warning) while `redispatchApiKey` is blank. Without it there is no way to
+  resolve EAN effectivity per announcement.
 - Toggling `redispatchEnabled` off then on restarts the handler. The same applies when `contractedEAN` is changed.
   Useful when you need to force a clean state.
 
