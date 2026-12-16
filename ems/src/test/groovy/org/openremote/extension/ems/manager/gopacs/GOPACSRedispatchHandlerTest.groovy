@@ -238,18 +238,24 @@ class GOPACSRedispatchHandlerTest extends Specification {
     timeSpan(NOW + 3 * H, NOW + 3.5 * H as long) | 3 | 3.5
   }
 
+  def "shows span times in Dutch time, whatever zone the server runs in"() {
+    expect:
+    GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.parse("2026-12-16T13:00:00Z")) == "2026-12-16 14:00"
+    GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.parse("2026-07-01T13:00:00Z")) == "2026-07-01 15:00"
+  }
+
   def "describes the category of the EAN per time span"() {
     given:
     def format = { long millis ->
       GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.ofEpochMilli(millis))
     }
     def effectivities = [
-      span(NOW, NOW + 3_600_000, [BUY_LOW_SELL_HIGH: [EAN] as Set]),
-      span(NOW + 3_600_000, NOW + 7_200_000, [BUY_HIGH_SELL_LOW: ["other"] as Set]),
       span(NOW + 7_200_000, NOW + 10_800_000, [BUY_NONE_SELL_NONE: [EAN] as Set]),
+      span(NOW + 3_600_000, NOW + 7_200_000, [BUY_HIGH_SELL_LOW: ["other"] as Set]),
+      span(NOW, NOW + 3_600_000, [BUY_LOW_SELL_HIGH: [EAN] as Set]),
     ]
 
-    expect: "the span without the EAN is left out"
+    expect: "in time order, without the span that does not list the EAN"
     GOPACSRedispatchHandler.describePeriods(EAN, effectivities) ==
             "${format(NOW)} - ${format(NOW + 3_600_000)}: BUY_LOW_SELL_HIGH\n" +
             "${format(NOW + 7_200_000)} - ${format(NOW + 10_800_000)}: BUY_NONE_SELL_NONE"

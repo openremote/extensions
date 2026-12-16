@@ -91,8 +91,10 @@ public class GOPACSRedispatchHandler {
           "BUY_VERY_LOW_SELL_VERY_HIGH",
           "BUY_NONE_SELL_MAXIMUM");
 
+  // GOPACS only covers the Dutch grid, so span times are shown in Dutch time whatever zone the
+  // server runs in, matching how the UI shows the timestamp attributes next to them.
   static final DateTimeFormatter PERIOD_FORMATTER =
-      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.of("Europe/Amsterdam"));
 
   /** Outcome of the EAN effectivity check for one announcement. */
   protected sealed interface Effectivity {
@@ -497,13 +499,7 @@ public class GOPACSRedispatchHandler {
    */
   static Effectivity effectivityOf(
       String ean, List<EanSolvingEffectivityDto> effectivities, long now) {
-    List<EanSolvingEffectivityDto> spans =
-        effectivities.stream()
-            .sorted(
-                Comparator.comparing(
-                    GOPACSRedispatchHandler::startOf,
-                    Comparator.nullsFirst(Comparator.naturalOrder())))
-            .toList();
+    List<EanSolvingEffectivityDto> spans = sortedByStart(effectivities);
     List<String> categories = spans.stream().map(span -> effectiveCategoryOf(ean, span)).toList();
 
     for (int i = 0; i < spans.size(); i++) {
@@ -537,26 +533,37 @@ public class GOPACSRedispatchHandler {
 
   /** The effective category the span lists {@code ean} under, or null when there is none. */
   private static String effectiveCategoryOf(String ean, EanSolvingEffectivityDto span) {
+    String category = categoryOf(ean, span);
+    if (category == null || EFFECTIVE_CATEGORIES.contains(category)) {
+      return category;
+    }
+    if (!EAN_EFFECTIVITY_NONE.equals(category)) {
+      LOG.warning(
+          "EAN " + ean + " found in unknown GOPACS effectivity category '" + category + "'");
+    }
+    return null;
+  }
+
+  /** The category the span lists {@code ean} under, or null when it does not list the EAN. */
+  private static String categoryOf(String ean, EanSolvingEffectivityDto span) {
     if (span.getEansByCategory() == null) {
       return null;
     }
-    for (Map.Entry<String, Set<String>> entry : span.getEansByCategory().entrySet()) {
-      if (entry.getValue() == null || !entry.getValue().contains(ean)) {
-        continue;
-      }
-      if (EFFECTIVE_CATEGORIES.contains(entry.getKey())) {
-        return entry.getKey();
-      }
-      if (!EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
-        LOG.warning(
-            "EAN "
-                + ean
-                + " found in unknown GOPACS effectivity category '"
-                + entry.getKey()
-                + "'");
-      }
-    }
-    return null;
+    return span.getEansByCategory().entrySet().stream()
+        .filter(entry -> entry.getValue() != null && entry.getValue().contains(ean))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElse(null);
+  }
+
+  /** The spans in time order; spans without times come first. */
+  private static List<EanSolvingEffectivityDto> sortedByStart(
+      List<EanSolvingEffectivityDto> effectivities) {
+    return effectivities.stream()
+        .sorted(
+            Comparator.comparing(
+                GOPACSRedispatchHandler::startOf, Comparator.nullsFirst(Comparator.naturalOrder())))
+        .toList();
   }
 
   /** The span's times, or null when GOPACS left the start or end out. */
@@ -573,28 +580,25 @@ public class GOPACSRedispatchHandler {
   }
 
   /**
-   * One line per time span GOPACS returned, with the category {@code ean} is in during that span,
-   * for example {@code 2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH}. Spans that do not
-   * list the EAN are left out, and so are the times of a span that has none.
+   * One line per time span GOPACS returned, in time order, with the category {@code ean} is in
+   * during that span, for example {@code 2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH}.
+   * Spans that do not list the EAN are left out, and so are the times of a span that has none.
    *
    * @return the lines, or null when no span lists the EAN.
    */
   static String describePeriods(String ean, List<EanSolvingEffectivityDto> effectivities) {
     StringJoiner lines = new StringJoiner("\n");
-    for (EanSolvingEffectivityDto effectivity : effectivities) {
-      if (effectivity.getEansByCategory() == null) {
-        continue;
+    for (EanSolvingEffectivityDto span : sortedByStart(effectivities)) {
+      String category = categoryOf(ean, span);
+      if (category != null) {
+        lines.add(describeTimes(timesOf(span)) + category);
       }
-      effectivity.getEansByCategory().entrySet().stream()
-          .filter(entry -> entry.getValue() != null && entry.getValue().contains(ean))
-          .findFirst()
-          .ifPresent(entry -> lines.add(describePeriod(effectivity.getDuring()) + entry.getKey()));
     }
     return lines.length() == 0 ? null : lines.toString();
   }
 
-  private static String describePeriod(TimeSpanDto during) {
-    if (during == null || during.getStartTime() == null || during.getEndTime() == null) {
+  private static String describeTimes(TimeSpanDto during) {
+    if (during == null) {
       return "";
     }
     return PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getStartTime()))
