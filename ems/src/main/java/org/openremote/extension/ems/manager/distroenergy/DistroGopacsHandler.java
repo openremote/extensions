@@ -555,7 +555,9 @@ public class DistroGopacsHandler {
         && category != null
         && start != null
         && end != null) {
-      double windowHours = (end - start) / 3_600_000.0;
+      // Sized for the part of the window an order can still cover.
+      long orderStart = orderStart(start, timerService.getNow().getEpochSecond());
+      double windowHours = Math.max(0, end - orderStart) / 3_600_000.0;
       List<EmsElectricityBatteryAsset> batteries = findBatteries(asset.getParentId());
       double buyKw = quantityKw(batteries, BUY, windowHours);
       double sellKw = quantityKw(batteries, SELL, windowHours);
@@ -715,6 +717,19 @@ public class DistroGopacsHandler {
   }
 
   /**
+   * Where an order for a window starting at {@code start} can start: the window start, or when that
+   * is too close, the first quarter-hour more than 15 minutes from now, as Distro needs the order
+   * to expire at least 15 minutes before start and in the future. That leaves the rest of a window
+   * that has already begun, or begins soon, to order for.
+   *
+   * @return epoch milliseconds, on a quarter-hour when moved.
+   */
+  static long orderStart(long start, long nowSeconds) {
+    long earliestSeconds = (Math.floorDiv(nowSeconds + ISP_SECONDS, ISP_SECONDS) + 1) * ISP_SECONDS;
+    return Math.max(start, earliestSeconds * 1000);
+  }
+
+  /**
    * The bid validity end as order expiration, rounded down to a quarter-hour. Left to Distro's
    * default (15 minutes before start) when it is unknown, already passed or later than that.
    */
@@ -728,7 +743,8 @@ public class DistroGopacsHandler {
 
   /**
    * Checks an order against what Distro accepts. The window comes from the GOPACS announcement, so
-   * it is trusted to be quarter-hour aligned.
+   * it is trusted to be quarter-hour aligned, and its start is already moved by {@link #orderStart}
+   * to where Distro takes it.
    *
    * @return why the order cannot be placed, or null when it is valid.
    */
@@ -757,12 +773,11 @@ public class DistroGopacsHandler {
     if (price == null) {
       return "no price";
     }
-    if (start == null || end == null || end <= start) {
-      return "window " + start + " to " + end + " is empty";
+    if (start == null || end == null) {
+      return "no window";
     }
-    // Distro needs the order to expire in the future and at least 15 minutes before start.
-    if (start / 1000 - ISP_SECONDS <= nowSeconds) {
-      return "window starts in less than 15 minutes";
+    if (end <= start) {
+      return "no quarter-hour of the window starts more than 15 minutes from now";
     }
     // GOPACS no longer takes bids for the announcement.
     if (validityEndSeconds != null && validityEndSeconds <= nowSeconds) {
@@ -782,10 +797,10 @@ public class DistroGopacsHandler {
     GopacsOrderTypeValueType orderType = asset.getGopacsOrderType().orElse(null);
     Double enteredKw = asset.getGopacsOrderQuantity().orElse(null);
     Double price = asset.getGopacsOrderPrice().map(DistroGopacsHandler::roundToCents).orElse(null);
-    Long start = asset.getGopacsStartTime().orElse(null);
+    long nowSeconds = timerService.getNow().getEpochSecond();
+    Long start = asset.getGopacsStartTime().map(ms -> orderStart(ms, nowSeconds)).orElse(null);
     Long end = asset.getGopacsEndTime().orElse(null);
     Long validityEndSeconds = asset.getGopacsBidValidityEnd().map(ms -> ms / 1000).orElse(null);
-    long nowSeconds = timerService.getNow().getEpochSecond();
 
     String invalid =
         validateInput(
