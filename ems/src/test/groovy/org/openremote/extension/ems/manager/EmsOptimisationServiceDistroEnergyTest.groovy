@@ -110,18 +110,23 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     def gopacsResource = Stub(DistroGopacsResource)
     service.distroGopacsHandlerFactory = new DistroGopacsHandler.Factory(gopacsContainer) {
               @Override
-              DistroGopacsHandler createHandler(String assetId, String portfolio) {
-                def handler = new RecordingDistroGopacsHandler(assetId, portfolio, gopacsContainer, gopacsResource)
+              DistroGopacsHandler createHandler(
+                      String assetId, String portfolio, DistroGopacsHandler.Credentials credentials) {
+                def handler = new RecordingDistroGopacsHandler(
+                        assetId, portfolio, credentials, gopacsContainer, gopacsResource)
                 createdGopacsHandlers << handler
                 return handler
               }
             }
   }
 
-  private static EmsDistroEnergyAsset gopacsAsset(Boolean enabled, String portfolio = "portfolio-a") {
+  private static EmsDistroEnergyAsset gopacsAsset(
+          Boolean enabled, String portfolio = "portfolio-a", String clientSecret = "secret-a") {
     def asset = new EmsDistroEnergyAsset("distro").setId(ASSET_ID).setParentId(PARENT_ID)
             .setGopacsEnabled(enabled)
             .setGopacsPortfolio(portfolio)
+            .setGopacsClientId("client-a")
+            .setGopacsClientSecret(clientSecret)
     asset.setPortfolio("day-ahead-portfolio")
     return asset
   }
@@ -236,10 +241,11 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
 
-    then: "it places orders under the asset's portfolio"
+    then: "it places orders under the asset's portfolio with the asset's own client"
     createdGopacsHandlers.size() == 1
     createdGopacsHandlers[0].deployCount == 1
     createdGopacsHandlers[0].portfolio == "portfolio-a"
+    createdGopacsHandlers[0].credentials == new DistroGopacsHandler.Credentials("client-a", "secret-a")
 
     when: "the asset is saved again while still enabled"
     service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true)))
@@ -369,6 +375,73 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     portfolio << [null, "  "]
   }
 
+  def "no GOPACS order handler starts without the asset's client credentials"() {
+    given:
+    def asset = gopacsAsset(true).setGopacsClientId(clientId).setGopacsClientSecret(clientSecret)
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+
+    then:
+    noExceptionThrown()
+    createdGopacsHandlers.isEmpty()
+
+    where:
+    clientId | clientSecret
+    null | "secret-a"
+    "client-a" | null
+    "  " | "secret-a"
+    "client-a" | "  "
+  }
+
+  def "a credential change restarts the GOPACS order handler and keeps its orders"() {
+    given:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a")))
+
+    when: "the secret is rotated"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b")))
+
+    then: "the old handler leaves its open orders for the new one, which uses the new secret"
+    createdGopacsHandlers[0].undeployCalls == [false]
+    createdGopacsHandlers.size() == 2
+    createdGopacsHandlers[1].credentials.clientSecret() == "secret-b"
+    createdGopacsHandlers[1].deployCount == 1
+  }
+
+  def "clearing a credential stops the GOPACS order handler for good"() {
+    given:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", null)))
+
+    then: "its open orders are canceled, since nothing could track them afterwards"
+    createdGopacsHandlers[0].undeployCalls == [true]
+    createdGopacsHandlers.size() == 1
+  }
+
+  def "writing a credential attribute restarts the GOPACS order handler"() {
+    given:
+    def asset = gopacsAsset(true)
+    assetStorageService.find(ASSET_ID) >> asset
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+
+    when: "the client secret is written as an attribute, as the UI does"
+    asset.setGopacsClientSecret("secret-b")
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET.name, "secret-b"))
+
+    then:
+    createdGopacsHandlers[0].undeployCalls == [false]
+    createdGopacsHandlers.size() == 2
+    createdGopacsHandlers[1].credentials.clientSecret() == "secret-b"
+  }
+
+  def "the client secret never appears in the credentials' string form"() {
+    expect:
+    !new DistroGopacsHandler.Credentials("client-a", "secret-a").toString().contains("secret-a")
+  }
+
   // Records deploy()/undeploy() calls instead of polling Distro.
   static class RecordingDistroGopacsHandler extends DistroGopacsHandler {
     int deployCount = 0
@@ -376,8 +449,9 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     List<String> events = []
 
     RecordingDistroGopacsHandler(
-    String assetId, String portfolio, Container container, DistroGopacsResource resource) {
-      super(assetId, portfolio, container, resource)
+    String assetId, String portfolio, DistroGopacsHandler.Credentials credentials,
+    Container container, DistroGopacsResource resource) {
+      super(assetId, portfolio, credentials, container, resource)
     }
 
     @Override

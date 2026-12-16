@@ -630,19 +630,33 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
   /**
    * Runs one Distro GOPACS order handler for the asset while {@code gopacsEnabled} is true and the
-   * asset has a {@code gopacsPortfolio}, and none otherwise. A running handler for the same
-   * portfolio is left alone: its tracked orders are restored from the asset on deploy, but a
-   * redeploy would still drop an in-flight poll. A portfolio change stops the handler like a
-   * disable, canceling the open orders placed under the old portfolio, and starts a new one.
+   * asset has a {@code gopacsPortfolio} and its own client credentials, and none otherwise. A
+   * running handler with the same portfolio and credentials is left alone: its tracked orders are
+   * restored from the asset on deploy, but a redeploy would still drop an in-flight poll.
+   *
+   * <p>A portfolio change stops the handler like a disable, canceling the open orders placed under
+   * the old portfolio, and starts a new one. So does clearing a credential, since nothing could
+   * track those orders afterwards. A credential change alone, such as a rotated secret, keeps the
+   * orders: the new handler restores them from the asset and polls them with the new client.
    */
   private void reconcileDistroGopacsHandler(EmsDistroEnergyAsset asset) {
     synchronized (distroGopacsLifecycleLock) {
       String assetId = asset.getId();
       boolean enabled = asset.getGopacsEnabled().orElse(false);
       String portfolio = asset.getGopacsPortfolio().filter(p -> !p.isBlank()).orElse(null);
+      DistroGopacsHandler.Credentials credentials = DistroGopacsHandler.Credentials.of(asset);
+      List<String> missing =
+          missingCredentials(
+              asset,
+              List.of(
+                  EmsDistroEnergyAsset.GOPACS_CLIENT_ID,
+                  EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET));
       DistroGopacsHandler running = distroGopacsHandlerMap.get(assetId);
+      boolean samePortfolio = running != null && running.getPortfolio().equals(portfolio);
       boolean upToDate =
-          running == null ? !enabled : enabled && running.getPortfolio().equals(portfolio);
+          running == null
+              ? !enabled
+              : enabled && samePortfolio && running.getCredentials().equals(credentials);
       if (upToDate) {
         LOG.fine(
             String.format(
@@ -651,13 +665,27 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         return;
       }
       if (running != null) {
-        LOG.info(
-            String.format(
-                "%s, stopping Distro GOPACS handler for asset: %s",
-                enabled ? "gopacsPortfolio changed" : "gopacsEnabled is off", assetId));
-        stopDistroGopacsHandler(assetId);
-        if (!enabled) {
-          return;
+        if (enabled && samePortfolio && missing.isEmpty()) {
+          LOG.info(
+              "Distro GOPACS credentials changed, restarting the handler and keeping its orders for"
+                  + " asset: "
+                  + assetId);
+          distroGopacsHandlerMap.remove(assetId);
+          running.undeploy(false);
+        } else {
+          LOG.info(
+              String.format(
+                  "%s, stopping Distro GOPACS handler for asset: %s",
+                  !enabled
+                      ? "gopacsEnabled is off"
+                      : samePortfolio
+                          ? "Distro GOPACS credentials cleared"
+                          : "gopacsPortfolio changed",
+                  assetId));
+          stopDistroGopacsHandler(assetId);
+          if (!enabled) {
+            return;
+          }
         }
       }
       if (portfolio == null) {
@@ -667,15 +695,22 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                 + assetId);
         return;
       }
+      if (!missing.isEmpty()) {
+        LOG.warning(
+            String.format(
+                "gopacsEnabled is on but asset %s has no %s, not starting Distro GOPACS handler",
+                assetId, String.join(", ", missing)));
+        return;
+      }
       LOG.info(
           String.format(
               "gopacsEnabled is on, starting Distro GOPACS handler for asset %s, portfolio %s",
               assetId, portfolio));
       DistroGopacsHandler handler;
       try {
-        handler = distroGopacsHandlerFactory.createHandler(assetId, portfolio);
+        handler = distroGopacsHandlerFactory.createHandler(assetId, portfolio, credentials);
       } catch (Exception e) {
-        // Missing credentials or an unusable URL must not take down the rest of the EMS service.
+        // An unusable URL must not take down the rest of the EMS service.
         LOG.log(Level.SEVERE, "Failed to deploy Distro GOPACS handler for asset: " + assetId, e);
         return;
       }
@@ -1148,10 +1183,13 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       startDistroEnergyHandler(emsDistroEnergyAsset);
     }
 
-    // The GOPACS order handler only runs under a gopacsPortfolio, so writing it has to start,
-    // restart or stop the handler just like toggling gopacsEnabled does.
+    // The GOPACS order handler only runs under a gopacsPortfolio and its own credentials, so
+    // writing
+    // either has to start, restart or stop the handler just like toggling gopacsEnabled does.
     if (attributeName.equals(EmsDistroEnergyAsset.GOPACS_ENABLED.getName())
-        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())) {
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_ID.getName())
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET.getName())) {
       reconcileDistroGopacsHandler(emsDistroEnergyAsset);
     } else if (DistroGopacsHandler.INPUTS.contains(attributeName)) {
       DistroGopacsHandler handler = distroGopacsHandlerMap.get(assetId);

@@ -81,8 +81,6 @@ public class DistroGopacsHandler {
 
   private static final Logger LOG = SyslogCategory.getLogger(API, DistroGopacsHandler.class);
 
-  public static final String DISTRO_GOPACS_CLIENT_ID = "DISTRO_GOPACS_CLIENT_ID";
-  public static final String DISTRO_GOPACS_CLIENT_SECRET = "DISTRO_GOPACS_CLIENT_SECRET";
   public static final String DISTRO_GOPACS_URL = "DISTRO_GOPACS_URL";
   public static final String DISTRO_GOPACS_URL_DEFAULT = "https://api.distro.energy/v1";
   public static final String DISTRO_GOPACS_TOKEN_URL = "DISTRO_GOPACS_TOKEN_URL";
@@ -162,6 +160,7 @@ public class DistroGopacsHandler {
 
   protected final String assetId;
   protected final String portfolio;
+  protected final Credentials credentials;
   protected final ResteasyClient client;
   protected final DistroGopacsResource resource;
 
@@ -188,6 +187,23 @@ public class DistroGopacsHandler {
   // Tasks already queued on the shared executor still run after undeploy(); they check this first.
   protected volatile boolean undeployed;
 
+  /**
+   * The asset's own OAuth client for the GOPACS Connector API. {@link #toString} leaves the secret
+   * out, so logging one cannot leak it.
+   */
+  public record Credentials(String clientId, String clientSecret) {
+
+    public static Credentials of(EmsDistroEnergyAsset asset) {
+      return new Credentials(
+          asset.getGopacsClientId().orElse(null), asset.getGopacsClientSecret().orElse(null));
+    }
+
+    @Override
+    public String toString() {
+      return "Credentials[clientId=" + clientId + "]";
+    }
+  }
+
   public static class Factory {
     protected Container container;
 
@@ -195,20 +211,27 @@ public class DistroGopacsHandler {
       this.container = container;
     }
 
-    public DistroGopacsHandler createHandler(String assetId, String portfolio) {
-      return new DistroGopacsHandler(assetId, portfolio, container, null);
+    public DistroGopacsHandler createHandler(
+        String assetId, String portfolio, Credentials credentials) {
+      return new DistroGopacsHandler(assetId, portfolio, credentials, container, null);
     }
   }
 
   /**
    * @param portfolio the asset's Distro portfolio, the same one the day-ahead submissions use.
+   * @param credentials the asset's own OAuth client, which Distro ties to its portfolio.
    * @param resource used as is when not null, which is how tests stand in for the HTTP client;
-   *     otherwise one is built from the container config.
+   *     otherwise one is built from the credentials and the container config.
    */
   protected DistroGopacsHandler(
-      String assetId, String portfolio, Container container, DistroGopacsResource resource) {
+      String assetId,
+      String portfolio,
+      Credentials credentials,
+      Container container,
+      DistroGopacsResource resource) {
     this.assetId = assetId;
     this.portfolio = portfolio;
+    this.credentials = credentials;
     this.timerService = container.getService(TimerService.class);
     this.scheduledExecutorService = container.getScheduledExecutor();
     this.assetStorageService = container.getService(AssetStorageService.class);
@@ -219,14 +242,14 @@ public class DistroGopacsHandler {
       this.resource = resource;
     } else {
       Map<String, String> config = container.getConfig();
-      String clientId = requireConfig(config, DISTRO_GOPACS_CLIENT_ID);
-      String clientSecret = requireConfig(config, DISTRO_GOPACS_CLIENT_SECRET);
       String baseUrl = config.getOrDefault(DISTRO_GOPACS_URL, DISTRO_GOPACS_URL_DEFAULT);
       String tokenUrl =
           config.getOrDefault(DISTRO_GOPACS_TOKEN_URL, DISTRO_GOPACS_TOKEN_URL_DEFAULT);
       this.client = createClient(org.openremote.container.Container.EXECUTOR);
       try {
-        this.resource = createResource(client, baseUrl, tokenUrl, clientId, clientSecret);
+        this.resource =
+            createResource(
+                client, baseUrl, tokenUrl, credentials.clientId(), credentials.clientSecret());
       } catch (RuntimeException e) {
         // No reference escapes a constructor that threw, so undeploy() can never close this client.
         client.close();
@@ -237,7 +260,7 @@ public class DistroGopacsHandler {
           String.format(
               "Configured Distro GOPACS handler for asset %s: baseUrl=%s, tokenUrl=%s, portfolio=%s,"
                   + " clientId=%s",
-              assetId, baseUrl, tokenUrl, portfolio, clientId));
+              assetId, baseUrl, tokenUrl, portfolio, credentials.clientId()));
     }
   }
 
@@ -259,17 +282,14 @@ public class DistroGopacsHandler {
         .proxy(DistroGopacsResource.class);
   }
 
-  private static String requireConfig(Map<String, String> config, String key) {
-    String value = config.get(key);
-    if (value == null || value.isBlank()) {
-      throw new IllegalStateException(key + " not defined, cannot place Distro GOPACS orders.");
-    }
-    return value;
-  }
-
   /** The portfolio this handler places its orders under. */
   public String getPortfolio() {
     return portfolio;
+  }
+
+  /** The OAuth client this handler places its orders with. */
+  public Credentials getCredentials() {
+    return credentials;
   }
 
   /**
