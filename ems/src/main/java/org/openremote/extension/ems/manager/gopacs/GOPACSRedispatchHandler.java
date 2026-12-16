@@ -96,8 +96,11 @@ public class GOPACSRedispatchHandler {
 
   /** Outcome of the EAN effectivity check for one announcement. */
   protected sealed interface Effectivity {
-    /** The contracted EAN is in {@code category}. */
-    record Listed(String category, List<EanSolvingEffectivityDto> effectivities)
+    /**
+     * The contracted EAN is in {@code category} during {@code window}, the hours an order should
+     * cover. The window is null when GOPACS gave no times for it; the problem period applies then.
+     */
+    record Listed(String category, TimeSpanDto window, List<EanSolvingEffectivityDto> effectivities)
         implements Effectivity {}
 
     /** GOPACS answered, and the contracted EAN is in none of the {@link #EFFECTIVE_CATEGORIES}. */
@@ -469,7 +472,10 @@ public class GOPACSRedispatchHandler {
       if (response.getStatus() == 200) {
         String body = response.readEntity(String.class);
         LOG.fine("Fetched EAN solving effectivity: " + body);
-        return effectivityOf(contractedEAN, objectMapper.readValue(body, new TypeReference<>() {}));
+        return effectivityOf(
+            contractedEAN,
+            objectMapper.readValue(body, new TypeReference<>() {}),
+            timerService.getCurrentTimeMillis());
       }
       LOG.warning(
           "Failed to fetch EAN effectivity for announcement "
@@ -483,36 +489,87 @@ public class GOPACSRedispatchHandler {
   }
 
   /**
-   * Finds the first of the {@link #EFFECTIVE_CATEGORIES} GOPACS lists {@code ean} under. Any other
-   * category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order on the EAN would
-   * not help on either side, and an unknown category because what it means is unknown.
+   * Finds the first time span, among those that have not ended, in which GOPACS lists {@code ean}
+   * under one of the {@link #EFFECTIVE_CATEGORIES}, and extends it over the directly following
+   * spans with the same category. That is the window an order on the EAN helps in. Any other
+   * category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order would not help on
+   * either side, and an unknown category because what it means is unknown.
    */
-  static Effectivity effectivityOf(String ean, List<EanSolvingEffectivityDto> effectivities) {
-    for (EanSolvingEffectivityDto effectivity : effectivities) {
-      if (effectivity.getEansByCategory() == null) {
+  static Effectivity effectivityOf(
+      String ean, List<EanSolvingEffectivityDto> effectivities, long now) {
+    List<EanSolvingEffectivityDto> spans =
+        effectivities.stream()
+            .sorted(
+                Comparator.comparing(
+                    GOPACSRedispatchHandler::startOf,
+                    Comparator.nullsFirst(Comparator.naturalOrder())))
+            .toList();
+    List<String> categories = spans.stream().map(span -> effectiveCategoryOf(ean, span)).toList();
+
+    for (int i = 0; i < spans.size(); i++) {
+      String category = categories.get(i);
+      TimeSpanDto during = timesOf(spans.get(i));
+      if (category == null || (during != null && during.getEndTime() <= now)) {
         continue;
       }
-      LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
-      for (Map.Entry<String, Set<String>> entry : effectivity.getEansByCategory().entrySet()) {
-        if (entry.getValue() == null || !entry.getValue().contains(ean)) {
-          continue;
+      TimeSpanDto window = null;
+      if (during != null) {
+        long windowEnd = during.getEndTime();
+        for (int j = i + 1; j < spans.size(); j++) {
+          TimeSpanDto next = timesOf(spans.get(j));
+          if (next == null
+              || next.getStartTime() != windowEnd
+              || !category.equals(categories.get(j))) {
+            break;
+          }
+          windowEnd = next.getEndTime();
         }
-        if (EFFECTIVE_CATEGORIES.contains(entry.getKey())) {
-          LOG.fine("EAN " + ean + " found in category '" + entry.getKey() + "'");
-          return new Effectivity.Listed(entry.getKey(), effectivities);
-        }
-        if (!EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
-          LOG.warning(
-              "EAN "
-                  + ean
-                  + " found in unknown GOPACS effectivity category '"
-                  + entry.getKey()
-                  + "'");
-        }
+        window = new TimeSpanDto();
+        window.setStartTime(during.getStartTime());
+        window.setEndTime(windowEnd);
+      }
+      LOG.fine("EAN " + ean + " found in category '" + category + "'");
+      return new Effectivity.Listed(category, window, effectivities);
+    }
+    LOG.fine("EAN " + ean + " not found in any effective category that has not ended");
+    return new Effectivity.NotListed();
+  }
+
+  /** The effective category the span lists {@code ean} under, or null when there is none. */
+  private static String effectiveCategoryOf(String ean, EanSolvingEffectivityDto span) {
+    if (span.getEansByCategory() == null) {
+      return null;
+    }
+    for (Map.Entry<String, Set<String>> entry : span.getEansByCategory().entrySet()) {
+      if (entry.getValue() == null || !entry.getValue().contains(ean)) {
+        continue;
+      }
+      if (EFFECTIVE_CATEGORIES.contains(entry.getKey())) {
+        return entry.getKey();
+      }
+      if (!EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
+        LOG.warning(
+            "EAN "
+                + ean
+                + " found in unknown GOPACS effectivity category '"
+                + entry.getKey()
+                + "'");
       }
     }
-    LOG.fine("EAN " + ean + " not found in any effective category");
-    return new Effectivity.NotListed();
+    return null;
+  }
+
+  /** The span's times, or null when GOPACS left the start or end out. */
+  private static TimeSpanDto timesOf(EanSolvingEffectivityDto span) {
+    TimeSpanDto during = span.getDuring();
+    return during == null || during.getStartTime() == null || during.getEndTime() == null
+        ? null
+        : during;
+  }
+
+  private static Long startOf(EanSolvingEffectivityDto span) {
+    TimeSpanDto during = timesOf(span);
+    return during == null ? null : during.getStartTime();
   }
 
   /**
@@ -588,13 +645,12 @@ public class GOPACSRedispatchHandler {
         EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_SELL.getName(),
         announcement.getRequestAreaDescriptionSellOrders());
 
-    if (announcement.getProblemPeriod() != null) {
-      sendAttributeEvent(
-          EmsGOPACSAsset.REDISPATCH_START_TIME.getName(),
-          announcement.getProblemPeriod().getStartTime());
-      sendAttributeEvent(
-          EmsGOPACSAsset.REDISPATCH_END_TIME.getName(),
-          announcement.getProblemPeriod().getEndTime());
+    // The hours an order helps in, which the Distro order window is copied from.
+    TimeSpanDto window =
+        effectivity.window() != null ? effectivity.window() : announcement.getProblemPeriod();
+    if (window != null) {
+      sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_START_TIME.getName(), window.getStartTime());
+      sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_END_TIME.getName(), window.getEndTime());
     } else {
       sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_START_TIME.getName(), null);
       sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_END_TIME.getName(), null);
