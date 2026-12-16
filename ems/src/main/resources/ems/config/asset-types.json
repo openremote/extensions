@@ -201,6 +201,7 @@
             "redispatchBidValidityEnd",
             "redispatchRequestedPower",
             "redispatchEanEffectivity",
+            "redispatchEanEffectivityPeriods",
             "redispatchRequestAreaBuy",
             "redispatchRequestAreaSell",
             "redispatchLastPoll"

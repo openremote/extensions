@@ -28,6 +28,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.ws.rs.core.Response;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -39,6 +42,7 @@ import org.openremote.container.timer.TimerService;
 import org.openremote.extension.ems.agent.EmsGOPACSAsset;
 import org.openremote.extension.ems.manager.gopacs.dto.AnnouncementDto;
 import org.openremote.extension.ems.manager.gopacs.dto.EanSolvingEffectivityDto;
+import org.openremote.extension.ems.manager.gopacs.dto.TimeSpanDto;
 import org.openremote.manager.asset.AssetProcessingService;
 import org.openremote.manager.asset.AssetStorageService;
 import org.openremote.manager.datapoint.AssetPredictedDatapointService;
@@ -86,6 +90,9 @@ public class GOPACSRedispatchHandler {
           "BUY_LOW_SELL_HIGH",
           "BUY_VERY_LOW_SELL_VERY_HIGH",
           "BUY_NONE_SELL_MAXIMUM");
+
+  static final DateTimeFormatter PERIOD_FORMATTER =
+      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
   /** Outcome of the EAN effectivity check for one announcement. */
   protected sealed interface Effectivity {
@@ -396,7 +403,7 @@ public class GOPACSRedispatchHandler {
     }
 
     // Update asset attributes with announcement info
-    updateAnnouncementAttributes(selected, effectivityCategory);
+    updateAnnouncementAttributes(selected, selectedEffectivity);
 
     // Record history for new announcements
     if (isNew) {
@@ -509,6 +516,37 @@ public class GOPACSRedispatchHandler {
   }
 
   /**
+   * One line per time span GOPACS returned, with the category {@code ean} is in during that span,
+   * for example {@code 2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH}. Spans that do not
+   * list the EAN are left out, and so are the times of a span that has none.
+   *
+   * @return the lines, or null when no span lists the EAN.
+   */
+  static String describePeriods(String ean, List<EanSolvingEffectivityDto> effectivities) {
+    StringJoiner lines = new StringJoiner("\n");
+    for (EanSolvingEffectivityDto effectivity : effectivities) {
+      if (effectivity.getEansByCategory() == null) {
+        continue;
+      }
+      effectivity.getEansByCategory().entrySet().stream()
+          .filter(entry -> entry.getValue() != null && entry.getValue().contains(ean))
+          .findFirst()
+          .ifPresent(entry -> lines.add(describePeriod(effectivity.getDuring()) + entry.getKey()));
+    }
+    return lines.length() == 0 ? null : lines.toString();
+  }
+
+  private static String describePeriod(TimeSpanDto during) {
+    if (during == null || during.getStartTime() == null || during.getEndTime() == null) {
+      return "";
+    }
+    return PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getStartTime()))
+        + " - "
+        + PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getEndTime()))
+        + ": ";
+  }
+
+  /**
    * The HTTP status and the start of the error body GOPACS sent. The body is left out when it is
    * empty or cannot be read, so the status is always logged.
    */
@@ -532,12 +570,12 @@ public class GOPACSRedispatchHandler {
   }
 
   protected void updateAnnouncementAttributes(
-      AnnouncementDto announcement, String effectivityCategory) {
+      AnnouncementDto announcement, Effectivity.Listed effectivity) {
     LOG.fine(
         "Updating announcement attributes for announcement "
             + announcement.getId()
             + ", effectivity="
-            + effectivityCategory);
+            + effectivity.category());
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.getName(), announcement.getId());
     sendAttributeEvent(
         EmsGOPACSAsset.REDISPATCH_COMPLIANCE_TYPE.getName(), announcement.getComplianceType());
@@ -570,7 +608,10 @@ public class GOPACSRedispatchHandler {
       sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_VALIDITY_END.getName(), null);
     }
 
-    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), effectivityCategory);
+    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), effectivity.category());
+    sendAttributeEvent(
+        EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY_PERIODS.getName(),
+        describePeriods(contractedEAN, effectivity.effectivities()));
   }
 
   protected void clearAnnouncementAttributes() {
@@ -597,6 +638,7 @@ public class GOPACSRedispatchHandler {
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_END_TIME.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_VALIDITY_END.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), null);
+    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY_PERIODS.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_BUY.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_SELL.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_STATUS.getName(), BID_STATUS_NONE);

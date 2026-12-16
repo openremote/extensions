@@ -33,6 +33,7 @@ import spock.lang.Specification
 
 import jakarta.ws.rs.core.Response
 
+import java.time.Instant
 import java.util.concurrent.ScheduledExecutorService
 
 /**
@@ -192,6 +193,24 @@ class GOPACSRedispatchHandlerTest extends Specification {
     [["BUY_SOME_SELL_NONE"]]                          | null
   }
 
+  def "describes the category of the EAN per time span"() {
+    given:
+    def format = { long millis ->
+      GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.ofEpochMilli(millis))
+    }
+    def effectivities = [
+      span(NOW, NOW + 3_600_000, [BUY_LOW_SELL_HIGH: [EAN] as Set]),
+      span(NOW + 3_600_000, NOW + 7_200_000, [BUY_HIGH_SELL_LOW: ["other"] as Set]),
+      span(NOW + 7_200_000, NOW + 10_800_000, [BUY_NONE_SELL_NONE: [EAN] as Set]),
+    ]
+
+    expect: "the span without the EAN is left out"
+    GOPACSRedispatchHandler.describePeriods(EAN, effectivities) ==
+            "${format(NOW)} - ${format(NOW + 3_600_000)}: BUY_LOW_SELL_HIGH\n" +
+            "${format(NOW + 7_200_000)} - ${format(NOW + 10_800_000)}: BUY_NONE_SELL_NONE"
+    GOPACSRedispatchHandler.describePeriods(EAN, []) == null
+  }
+
   def "logs the HTTP status when the error body cannot be read"() {
     given: "a 503 without an entity stream, where RESTEasy throws on readEntity"
     def response = Stub(Response) {
@@ -234,6 +253,16 @@ class GOPACSRedispatchHandlerTest extends Specification {
     def announcement = announcement(id)
     announcement.setProblemPeriod(problemPeriod)
     return announcement
+  }
+
+  static EanSolvingEffectivityDto span(long start, long end, Map<String, Set<String>> eansByCategory) {
+    def during = new TimeSpanDto()
+    during.setStartTime(start)
+    during.setEndTime(end)
+    def span = new EanSolvingEffectivityDto()
+    span.setDuring(during)
+    span.setEansByCategory(eansByCategory)
+    return span
   }
 
   static GOPACSRedispatchHandler.Effectivity listed() {
