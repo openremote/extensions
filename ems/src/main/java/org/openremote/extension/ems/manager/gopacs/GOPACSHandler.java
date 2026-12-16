@@ -31,8 +31,6 @@ import jakarta.ws.rs.core.Application;
 import jakarta.ws.rs.core.Response;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
@@ -78,14 +76,12 @@ import org.openremote.model.Container;
 import org.openremote.model.attribute.AttributeEvent;
 import org.openremote.model.datapoint.ValueDatapoint;
 import org.openremote.model.syslog.SyslogCategory;
-import org.openremote.model.util.TextUtil;
 
 /** This class handles the communication with the GoPacs server. */
 public class GOPACSHandler
     implements UftpPayloadHandler, UftpParticipantService, ParticipantAuthorizationProvider {
 
   private static final Logger LOG = SyslogCategory.getLogger(API, GOPACSHandler.class);
-  public static final String GOPACS_PRIVATE_KEY_FILE = "GOPACS_PRIVATE_KEY_FILE";
   public static final String GOPACS_BROKER_URL = "GOPACS_BROKER_URL";
   public static final String DEFAULT_GOPACS_BROKER_URL =
       "https://clc-message-broker.gopacs-services.eu";
@@ -94,8 +90,6 @@ public class GOPACSHandler
   public static final String GOPACS_OAUTH2_URL = "GOPACS_OAUTH2_URL";
   public static final String DEFAULT_GOPACS_OAUTH2_URL =
       "https://auth.gopacs-services.eu/realms/gopacs/protocol/openid-connect/token";
-  public static final String GOPACS_CLIENT_ID = "GOPACS_CLIENT_ID";
-  public static final String GOPACS_CLIENT_SECRET = "GOPACS_CLIENT_SECRET";
   public static final String GOPACS_RESPONSE_DELAY_SECONDS = "GOPACS_RESPONSE_DELAY_SECONDS";
   public static final String DEFAULT_GOPACS_RESPONSE_DELAY_SECONDS = "10";
   public static final String GOPACS_FLEX_OFFER_DELAY_SECONDS = "GOPACS_FLEX_OFFER_DELAY_SECONDS";
@@ -134,9 +128,7 @@ public class GOPACSHandler
   protected final UftpReceivedMessageService uftpReceivedMessageService;
   protected final UftpSendMessageService uftpSendMessageService;
   protected final UftpCryptoService cryptoService;
-  protected final String privateKey;
-  protected final String clientId;
-  protected final String clientSecret;
+  protected final Credentials credentials;
 
   protected final int responseDelaySeconds;
   protected final int flexOfferDelaySeconds;
@@ -152,6 +144,27 @@ public class GOPACSHandler
   // is never scheduled at all.
   private boolean undeployed;
 
+  /**
+   * The asset's own GOPACS participant: the OAuth2 client for the address book and the Ed25519 key
+   * that signs outgoing UFTP messages. {@link #toString} leaves the secret and the key out, so
+   * logging one cannot leak them.
+   */
+  public record Credentials(String clientId, String clientSecret, String privateKey) {
+
+    public static Credentials of(EmsGOPACSAsset asset) {
+      return new Credentials(
+          asset.getClientId().orElse(null),
+          asset.getClientSecret().orElse(null),
+          // Surrounding whitespace is never part of the key, and a pasted key often ends in one.
+          asset.getPrivateKey().map(String::strip).orElse(null));
+    }
+
+    @Override
+    public String toString() {
+      return "Credentials[clientId=" + clientId + "]";
+    }
+  }
+
   public static class Factory {
     protected Container container;
 
@@ -160,14 +173,26 @@ public class GOPACSHandler
     }
 
     public GOPACSHandler createHandler(
-        String contractedEan, String realm, String electricitySupplierAssetId) {
-      return new GOPACSHandler(contractedEan, realm, electricitySupplierAssetId, container);
+        String contractedEan,
+        String realm,
+        String electricitySupplierAssetId,
+        Credentials credentials) {
+      return new GOPACSHandler(
+          contractedEan, realm, electricitySupplierAssetId, credentials, container);
     }
   }
 
+  /**
+   * @param credentials the asset's own participant credentials, see {@link Credentials#of}.
+   */
   protected GOPACSHandler(
-      String contractedEAN, String realm, String electricitySupplierAssetId, Container container) {
+      String contractedEAN,
+      String realm,
+      String electricitySupplierAssetId,
+      Credentials credentials,
+      Container container) {
     this.container = container;
+    this.credentials = credentials;
     this.devMode = container.isDevMode();
     this.contractedEAN = contractedEAN;
     this.realm = realm;
@@ -199,32 +224,6 @@ public class GOPACSHandler
                 .getConfig()
                 .getOrDefault(
                     GOPACS_FLEX_OFFER_DELAY_SECONDS, DEFAULT_GOPACS_FLEX_OFFER_DELAY_SECONDS));
-
-    // Initialize OAuth2 configuration first
-    this.clientId = container.getConfig().get(GOPACS_CLIENT_ID);
-    this.clientSecret = container.getConfig().get(GOPACS_CLIENT_SECRET);
-
-    if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()) {
-      throw new RuntimeException(
-          GOPACS_CLIENT_ID + " or " + GOPACS_CLIENT_SECRET + " not defined, cannot use GOPACS.");
-    }
-
-    String goPacsPrivateKeyFile = container.getConfig().get(GOPACS_PRIVATE_KEY_FILE);
-    if (TextUtil.isNullOrEmpty(goPacsPrivateKeyFile)) {
-      throw new RuntimeException(
-          GOPACS_PRIVATE_KEY_FILE + " not defined, can not send use GOPACS.");
-    }
-    if (!Files.isReadable(Paths.get(goPacsPrivateKeyFile))) {
-      throw new RuntimeException(
-          GOPACS_PRIVATE_KEY_FILE + " invalid path or file not readable: " + goPacsPrivateKeyFile);
-    }
-    // Read the private key from file
-    try {
-      this.privateKey = Files.readString(Paths.get(goPacsPrivateKeyFile));
-    } catch (Exception ex) {
-      throw new RuntimeException(
-          "Failed to initialize GOPACSHandler for ean " + contractedEAN + ".", ex);
-    }
 
     this.client = createClient(org.openremote.container.Container.EXECUTOR);
 
@@ -291,9 +290,7 @@ public class GOPACSHandler
     this.gopacsBrokerUrl = "";
     this.responseDelaySeconds = 0;
     this.flexOfferDelaySeconds = 0;
-    this.clientId = null;
-    this.clientSecret = null;
-    this.privateKey = privateKey;
+    this.credentials = new Credentials(null, null, privateKey);
 
     this.client = null;
     this.gopacsAddressBookResource = null;
@@ -311,6 +308,11 @@ public class GOPACSHandler
             serializer, cryptoService, participantResolutionService, this, uftpValidationService);
 
     this.objectMapper = new ObjectMapper();
+  }
+
+  /** The participant credentials this handler was deployed with. */
+  public Credentials getCredentials() {
+    return credentials;
   }
 
   /** Id of the {@link EmsGOPACSAsset} this handler was deployed for. */
@@ -448,7 +450,7 @@ public class GOPACSHandler
             message.payloadMessage(),
             new SigningDetails(
                 message.sender(),
-                this.privateKey,
+                credentials.privateKey(),
                 new UftpParticipant(
                     recipientDomain,
                     UftpRoleInformation.getRecipientRoleBySenderRole(message.sender().role()))));
@@ -474,7 +476,7 @@ public class GOPACSHandler
     try {
       try (Response response =
           gopacsAuthResource.getAccessToken(
-              "client_credentials", this.clientId, this.clientSecret)) {
+              "client_credentials", credentials.clientId(), credentials.clientSecret())) {
         if (response.getStatus() == 200) {
           String responseBody = response.readEntity(String.class);
           OAuth2TokenResponse tokenResponse =

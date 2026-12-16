@@ -102,7 +102,7 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
   @Shared
   String dsoPublicKeyB64
   @Shared
-  File privateKeyFile
+  String privateKey
   @Shared
   GOPACSHandler handler
   @Shared
@@ -117,9 +117,7 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
     dsoPublicKeyB64 = Base64.encoder.encodeToString(dso.publicKey.asBytes)
 
     KeyPair agr = lazySodium.cryptoSignKeypair()
-    privateKeyFile = File.createTempFile("gopacs-agr-private-key", ".txt")
-    privateKeyFile.deleteOnExit()
-    privateKeyFile.text = Base64.encoder.encodeToString(agr.secretKey.asBytes)
+    privateKey = Base64.encoder.encodeToString(agr.secretKey.asBytes)
 
     wireMock = new WireMockServer(0)
     wireMock.start()
@@ -134,9 +132,6 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
     // Must be a plain String (not a Groovy GString): OpenRemote's Config.init casts every config value to String.
     String base = "http://localhost:${wireMock.port()}".toString()
     def config = defaultConfig() << [
-      (GOPACSHandler.GOPACS_CLIENT_ID) : "test-client",
-      (GOPACSHandler.GOPACS_CLIENT_SECRET) : "test-secret",
-      (GOPACSHandler.GOPACS_PRIVATE_KEY_FILE) : privateKeyFile.absolutePath,
       (GOPACSHandler.GOPACS_OAUTH2_URL) : base + OAUTH_PATH,
       (GOPACSHandler.GOPACS_PARTICIPANT_URL) : base,
       (GOPACSHandler.GOPACS_BROKER_URL) : base,
@@ -155,7 +150,8 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
       // Construct the production handler directly (real RESTEasy client, real send service, real
       // JAX-RS deployment). EmsOptimisationService is excluded from the service list above so it
       // cannot spin up a second handler on the same /gopacs deployment path.
-      handler = new GOPACSHandler(CONTRACTED_EAN, MASTER_REALM, ASSET_ID, runningContainer)
+      handler = new GOPACSHandler(CONTRACTED_EAN, MASTER_REALM, ASSET_ID,
+              new GOPACSHandler.Credentials("test-client", "test-secret", privateKey), runningContainer)
       handler.deploy()
     }
 

@@ -89,6 +89,16 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
               EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY,
                   EmsDistroEnergyAsset.GOPACS_EAN_EFFECTIVITY);
 
+  /** Attributes of an {@link EmsGOPACSAsset} that start, restart or stop its handlers. */
+  private static final Set<String> GOPACS_LIFECYCLE_ATTRIBUTES =
+      Set.of(
+          EmsGOPACSAsset.CONTRACTED_EAN.getName(),
+          EmsGOPACSAsset.CLIENT_ID.getName(),
+          EmsGOPACSAsset.CLIENT_SECRET.getName(),
+          EmsGOPACSAsset.PRIVATE_KEY.getName(),
+          EmsGOPACSAsset.REDISPATCH_ENABLED.getName(),
+          EmsGOPACSAsset.REDISPATCH_API_KEY.getName());
+
   protected GOPACSHandler.Factory gopacsHandlerFactory;
   protected GOPACSRedispatchHandler.Factory gopacsRedispatchHandlerFactory;
   protected DistroEnergyHandler.Factory distroEnergyHandlerFactory;
@@ -382,7 +392,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
             assetId, EmsEnergyOptimisationAsset.POWER_LIMIT_MINIMUM_PROFILE_TOTAL.getName());
   }
 
-  private void startGopacsHandler(String contractedEan, String realm, String assetId) {
+  private void startGopacsHandler(
+      String contractedEan, String realm, String assetId, GOPACSHandler.Credentials credentials) {
     if (contractedEan.isBlank()) {
       LOG.warning("Unable to deploy GOPACS because EAN is blank");
       return;
@@ -393,10 +404,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     stopGopacsHandler(contractedEan);
     GOPACSHandler handler;
     try {
-      handler = gopacsHandlerFactory.createHandler(contractedEan, realm, assetId);
+      handler = gopacsHandlerFactory.createHandler(contractedEan, realm, assetId, credentials);
     } catch (Exception e) {
-      // Missing OAuth credentials or private key, or an unusable client. GOPACS stays down for this
-      // EAN, but this runs from start() too, so it must not take down the rest of the EMS service.
+      // An unusable client. GOPACS stays down for this EAN, but this runs from start() too, so it
+      // must not take down the rest of the EMS service.
       LOG.log(Level.SEVERE, "Failed to deploy GOPACS for EAN: " + contractedEan, e);
       return;
     }
@@ -437,7 +448,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
             });
   }
 
-  private void startRedispatchHandler(String contractedEan, String realm, String assetId) {
+  private void startRedispatchHandler(
+      String contractedEan, String realm, String assetId, String apiKey) {
     if (contractedEan.isBlank()) {
       LOG.warning("Unable to start redispatch handler because EAN is blank");
       return;
@@ -448,7 +460,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     stopRedispatchHandler(contractedEan);
     GOPACSRedispatchHandler handler;
     try {
-      handler = gopacsRedispatchHandlerFactory.createHandler(contractedEan, realm, assetId);
+      handler = gopacsRedispatchHandlerFactory.createHandler(contractedEan, realm, assetId, apiKey);
     } catch (Exception e) {
       // Same reasoning as startGopacsHandler: an unusable client must not fail start().
       LOG.log(Level.SEVERE, "Failed to start redispatch handler for EAN: " + contractedEan, e);
@@ -504,18 +516,36 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
   /**
    * Brings the GOPACS handler for the asset in line with its saved state: one handler under the
-   * current EAN, none while the EAN is blank. A handler already deployed for this asset under that
-   * EAN is left alone, because redeploying drops its participant cache and every UFTP conversation
-   * waiting on a delayed response or FlexOffer.
+   * current EAN with the asset's own credentials, none while the EAN or a credential is blank. A
+   * handler already deployed for this asset under that EAN with those credentials is left alone,
+   * because redeploying drops its participant cache and every UFTP conversation waiting on a
+   * delayed response or FlexOffer.
    */
   private void reconcileGopacsHandler(EmsGOPACSAsset asset) {
     String contractedEan = asset.getContractedEan().orElse("");
+    GOPACSHandler.Credentials credentials = GOPACSHandler.Credentials.of(asset);
     GOPACSHandler current = gopacsHandlerMap.get(contractedEan);
-    if (current != null && asset.getId().equals(current.getAssetId())) {
+    if (current != null
+        && asset.getId().equals(current.getAssetId())
+        && current.getCredentials().equals(credentials)) {
       return;
     }
     stopGopacsHandlersForAsset(asset.getId());
-    startGopacsHandler(contractedEan, asset.getRealm(), asset.getId());
+    List<String> missing =
+        missingCredentials(
+            asset,
+            List.of(
+                EmsGOPACSAsset.CLIENT_ID,
+                EmsGOPACSAsset.CLIENT_SECRET,
+                EmsGOPACSAsset.PRIVATE_KEY));
+    if (!missing.isEmpty()) {
+      LOG.warning(
+          String.format(
+              "Unable to deploy GOPACS for EAN '%s'; asset '%s' has no %s",
+              contractedEan, asset.getId(), String.join(", ", missing)));
+      return;
+    }
+    startGopacsHandler(contractedEan, asset.getRealm(), asset.getId(), credentials);
   }
 
   /**
@@ -527,14 +557,29 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
   private void reconcileRedispatchHandler(EmsGOPACSAsset asset) {
     String contractedEan = asset.getContractedEan().orElse("");
     boolean enabled = asset.getRedispatchEnabled().orElse(false);
+    String apiKey = asset.getRedispatchApiKey().orElse(null);
     GOPACSRedispatchHandler current = gopacsRedispatchHandlerMap.get(contractedEan);
-    if (enabled && current != null && asset.getId().equals(current.getAssetId())) {
+    if (enabled
+        && current != null
+        && asset.getId().equals(current.getAssetId())
+        && current.getApiKey().equals(apiKey)) {
       return;
     }
     stopRedispatchHandlersForAsset(asset.getId());
-    if (enabled) {
-      startRedispatchHandler(contractedEan, asset.getRealm(), asset.getId());
+    if (!enabled) {
+      return;
     }
+    // Without it there is no EAN effectivity, and so no way to tell which announcements concern us.
+    List<String> missing = missingCredentials(asset, List.of(EmsGOPACSAsset.REDISPATCH_API_KEY));
+    if (!missing.isEmpty()) {
+      LOG.warning(
+          String.format(
+              "redispatchEnabled is on but asset '%s' has no %s, not starting redispatch handler"
+                  + " for EAN '%s'",
+              asset.getId(), String.join(", ", missing), contractedEan));
+      return;
+    }
+    startRedispatchHandler(contractedEan, asset.getRealm(), asset.getId(), apiKey);
   }
 
   private void startDistroEnergyHandler(EmsDistroEnergyAsset distroEnergyAsset) {
@@ -1119,8 +1164,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     // AssetStorageService raises from it, and a save that touches anything besides the attributes
     // republishes every attribute whether it changed or not. Both paths run the same reconcile, so
     // whichever arrives second finds the handler already in its target state and leaves it alone.
-    if (attributeName.equals(EmsGOPACSAsset.CONTRACTED_EAN.getName())
-        || attributeName.equals(EmsGOPACSAsset.REDISPATCH_ENABLED.getName())) {
+    if (GOPACS_LIFECYCLE_ATTRIBUTES.contains(attributeName)) {
       reconcileGopacsAsset(gopacsAsset);
     }
 
