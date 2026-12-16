@@ -73,16 +73,27 @@ public class GOPACSRedispatchHandler {
   /** Effectivity category of EANs whose orders help solve the congestion on neither side. */
   public static final String EAN_EFFECTIVITY_NONE = "BUY_NONE_SELL_NONE";
 
+  /**
+   * The effectivity categories GOPACS documents for the eansolvingeffectivity endpoint, apart from
+   * {@link #EAN_EFFECTIVITY_NONE}. An order on an EAN in one of these helps on at least one side.
+   */
+  public static final Set<String> EFFECTIVE_CATEGORIES =
+      Set.of(
+          "BUY_MAXIMUM_SELL_NONE",
+          "BUY_VERY_HIGH_SELL_VERY_LOW",
+          "BUY_HIGH_SELL_LOW",
+          "BUY_MODERATE_SELL_MODERATE",
+          "BUY_LOW_SELL_HIGH",
+          "BUY_VERY_LOW_SELL_VERY_HIGH",
+          "BUY_NONE_SELL_MAXIMUM");
+
   /** Outcome of the EAN effectivity check for one announcement. */
   protected sealed interface Effectivity {
     /** The contracted EAN is in {@code category}. */
     record Listed(String category, List<EanSolvingEffectivityDto> effectivities)
         implements Effectivity {}
 
-    /**
-     * GOPACS answered, and the contracted EAN is in none of the categories, or only in {@link
-     * #EAN_EFFECTIVITY_NONE}.
-     */
+    /** GOPACS answered, and the contracted EAN is in none of the {@link #EFFECTIVE_CATEGORIES}. */
     record NotListed() implements Effectivity {}
 
     /** The check failed, so whether the contracted EAN is listed is unknown. */
@@ -465,11 +476,11 @@ public class GOPACSRedispatchHandler {
   }
 
   /**
-   * Finds the category GOPACS lists {@code ean} under. {@link #EAN_EFFECTIVITY_NONE} counts as not
-   * listed: an order on the EAN would not help solve the congestion on either side.
+   * Finds the first of the {@link #EFFECTIVE_CATEGORIES} GOPACS lists {@code ean} under. Any other
+   * category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order on the EAN would
+   * not help on either side, and an unknown category because what it means is unknown.
    */
   static Effectivity effectivityOf(String ean, List<EanSolvingEffectivityDto> effectivities) {
-    boolean listedAsNone = false;
     for (EanSolvingEffectivityDto effectivity : effectivities) {
       if (effectivity.getEansByCategory() == null) {
         continue;
@@ -479,18 +490,21 @@ public class GOPACSRedispatchHandler {
         if (entry.getValue() == null || !entry.getValue().contains(ean)) {
           continue;
         }
-        if (EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
-          listedAsNone = true;
-          continue;
+        if (EFFECTIVE_CATEGORIES.contains(entry.getKey())) {
+          LOG.fine("EAN " + ean + " found in category '" + entry.getKey() + "'");
+          return new Effectivity.Listed(entry.getKey(), effectivities);
         }
-        LOG.fine("EAN " + ean + " found in category '" + entry.getKey() + "'");
-        return new Effectivity.Listed(entry.getKey(), effectivities);
+        if (!EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
+          LOG.warning(
+              "EAN "
+                  + ean
+                  + " found in unknown GOPACS effectivity category '"
+                  + entry.getKey()
+                  + "'");
+        }
       }
     }
-    LOG.fine(
-        listedAsNone
-            ? "EAN " + ean + " only found in category '" + EAN_EFFECTIVITY_NONE + "'"
-            : "EAN " + ean + " not found in any effectivity category");
+    LOG.fine("EAN " + ean + " not found in any effective category");
     return new Effectivity.NotListed();
   }
 

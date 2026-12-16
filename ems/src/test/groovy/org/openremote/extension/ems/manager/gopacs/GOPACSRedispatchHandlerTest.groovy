@@ -189,6 +189,7 @@ class GOPACSRedispatchHandlerTest extends Specification {
     [["BUY_NONE_SELL_NONE"]]                          | null
     [[]]                                              | null
     [["BUY_NONE_SELL_NONE"], ["BUY_HIGH_SELL_LOW"]]   | "BUY_HIGH_SELL_LOW"
+    [["BUY_SOME_SELL_NONE"]]                          | null
   }
 
   def "logs the HTTP status when the error body cannot be read"() {
