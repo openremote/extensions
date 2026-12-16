@@ -21,6 +21,7 @@ package org.openremote.extension.ems.manager.gopacs
 import org.openremote.container.timer.TimerService
 import org.openremote.extension.ems.agent.EmsGOPACSAsset
 import org.openremote.extension.ems.manager.gopacs.dto.AnnouncementDto
+import org.openremote.extension.ems.manager.gopacs.dto.EanSolvingEffectivityDto
 import org.openremote.extension.ems.manager.gopacs.dto.TimeSpanDto
 import org.openremote.manager.asset.AssetProcessingService
 import org.openremote.manager.asset.AssetStorageService
@@ -164,6 +165,30 @@ class GOPACSRedispatchHandlerTest extends Specification {
 
     then:
     handler.checked == ["ongoing"]
+  }
+
+  def "the EAN in #slices counts as listed under #expected"() {
+    given:
+    def effectivities = slices.collect { categories ->
+      def slice = new EanSolvingEffectivityDto()
+      slice.setEansByCategory(categories.collectEntries { [(it): [EAN] as Set] })
+      slice
+    }
+
+    when:
+    def effectivity = GOPACSRedispatchHandler.effectivityOf(EAN, effectivities)
+
+    then:
+    (effectivity instanceof GOPACSRedispatchHandler.Effectivity.Listed
+            ? effectivity.category()
+            : null) == expected
+
+    where:
+    slices                                            | expected
+    [["BUY_LOW_SELL_HIGH"]]                           | "BUY_LOW_SELL_HIGH"
+    [["BUY_NONE_SELL_NONE"]]                          | null
+    [[]]                                              | null
+    [["BUY_NONE_SELL_NONE"], ["BUY_HIGH_SELL_LOW"]]   | "BUY_HIGH_SELL_LOW"
   }
 
   def "logs the HTTP status when the error body cannot be read"() {

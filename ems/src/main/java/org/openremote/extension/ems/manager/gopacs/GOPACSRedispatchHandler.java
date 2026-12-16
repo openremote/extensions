@@ -70,13 +70,19 @@ public class GOPACSRedispatchHandler {
   public static final String BID_STATUS_PENDING_CONFIRMATION = "PENDING_CONFIRMATION";
   public static final String BID_STATUS_CONFIRMED = "CONFIRMED";
 
+  /** Effectivity category of EANs whose orders help solve the congestion on neither side. */
+  public static final String EAN_EFFECTIVITY_NONE = "BUY_NONE_SELL_NONE";
+
   /** Outcome of the EAN effectivity check for one announcement. */
   protected sealed interface Effectivity {
     /** The contracted EAN is in {@code category}. */
     record Listed(String category, List<EanSolvingEffectivityDto> effectivities)
         implements Effectivity {}
 
-    /** GOPACS answered, and the contracted EAN is in none of the categories. */
+    /**
+     * GOPACS answered, and the contracted EAN is in none of the categories, or only in {@link
+     * #EAN_EFFECTIVITY_NONE}.
+     */
     record NotListed() implements Effectivity {}
 
     /** The check failed, so whether the contracted EAN is listed is unknown. */
@@ -445,23 +451,7 @@ public class GOPACSRedispatchHandler {
       if (response.getStatus() == 200) {
         String body = response.readEntity(String.class);
         LOG.fine("Fetched EAN solving effectivity: " + body);
-        List<EanSolvingEffectivityDto> effectivities =
-            objectMapper.readValue(body, new TypeReference<>() {});
-
-        for (EanSolvingEffectivityDto effectivity : effectivities) {
-          if (effectivity.getEansByCategory() != null) {
-            LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
-            for (Map.Entry<String, Set<String>> entry :
-                effectivity.getEansByCategory().entrySet()) {
-              if (entry.getValue() != null && entry.getValue().contains(contractedEAN)) {
-                LOG.fine("EAN " + contractedEAN + " found in category '" + entry.getKey() + "'");
-                return new Effectivity.Listed(entry.getKey(), effectivities);
-              }
-            }
-          }
-        }
-        LOG.fine("EAN " + contractedEAN + " not found in any effectivity category");
-        return new Effectivity.NotListed();
+        return effectivityOf(contractedEAN, objectMapper.readValue(body, new TypeReference<>() {}));
       }
       LOG.warning(
           "Failed to fetch EAN effectivity for announcement "
@@ -472,6 +462,36 @@ public class GOPACSRedispatchHandler {
       LOG.log(Level.SEVERE, "Error checking EAN effectivity for announcement " + announcementId, e);
     }
     return new Effectivity.Unavailable();
+  }
+
+  /**
+   * Finds the category GOPACS lists {@code ean} under. {@link #EAN_EFFECTIVITY_NONE} counts as not
+   * listed: an order on the EAN would not help solve the congestion on either side.
+   */
+  static Effectivity effectivityOf(String ean, List<EanSolvingEffectivityDto> effectivities) {
+    boolean listedAsNone = false;
+    for (EanSolvingEffectivityDto effectivity : effectivities) {
+      if (effectivity.getEansByCategory() == null) {
+        continue;
+      }
+      LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
+      for (Map.Entry<String, Set<String>> entry : effectivity.getEansByCategory().entrySet()) {
+        if (entry.getValue() == null || !entry.getValue().contains(ean)) {
+          continue;
+        }
+        if (EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
+          listedAsNone = true;
+          continue;
+        }
+        LOG.fine("EAN " + ean + " found in category '" + entry.getKey() + "'");
+        return new Effectivity.Listed(entry.getKey(), effectivities);
+      }
+    }
+    LOG.fine(
+        listedAsNone
+            ? "EAN " + ean + " only found in category '" + EAN_EFFECTIVITY_NONE + "'"
+            : "EAN " + ean + " not found in any effectivity category");
+    return new Effectivity.NotListed();
   }
 
   /**
