@@ -245,7 +245,7 @@ setting `gopacsEnabled` to `false`.
 
 Before per-asset credentials, every Distro asset used the `DISTRO_ENERGY_CLIENT_KEY`, `DISTRO_GOPACS_CLIENT_ID` and
 `DISTRO_GOPACS_CLIENT_SECRET` environment variables. The manager no longer reads them. The migration
-`V20261216_02__AddCredentialAttributes.sql` adds `clientKey`, `gopacsClientId` and `gopacsClientSecret` to every
+`V20261216_1530__AddCredentialAttributes.sql` adds `clientKey`, `gopacsClientId` and `gopacsClientSecret` to every
 existing asset, empty, because SQL cannot read the environment. Until an operator fills them in, the day-ahead and
 GOPACS order handlers of that asset do not start and log a warning naming the missing attributes. Open GOPACS orders
 stay at Distro in the meantime and are picked up again once the handler starts. To upgrade a manager:

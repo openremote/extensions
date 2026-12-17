@@ -61,7 +61,7 @@ other users restricted and not linking the asset to them.
 
 Before per-asset credentials, every GOPACS asset used the `GOPACS_CLIENT_ID`, `GOPACS_CLIENT_SECRET`,
 `GOPACS_PRIVATE_KEY_FILE` and `GOPACS_REDISPATCH_API_KEY` environment variables. The manager no longer reads them. The
-migration `V20261216_02__AddCredentialAttributes.sql` adds `clientId`, `clientSecret`, `privateKey` and
+migration `V20261216_1530__AddCredentialAttributes.sql` adds `clientId`, `clientSecret`, `privateKey` and
 `redispatchApiKey` to every existing asset, empty, because SQL cannot read the environment. Until an operator fills them
 in, the UFTP handler and the redispatch poller of that asset do not start. To upgrade a manager:
 
