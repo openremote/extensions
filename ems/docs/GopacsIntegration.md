@@ -52,10 +52,10 @@ In OpenRemote, create an `Ems GOPACS Asset` as a child of an `Ems Energy Optimis
 The handler does not start while any of them is blank, and logs a warning naming the missing attributes. Changing a
 credential redeploys the handler, which drops UFTP conversations still waiting on a delayed response or FlexOffer.
 
-Each asset carries its own credentials, so every realm on a manager acts as its own GOPACS participant. The UI conceals
-the secret attributes, but they are still attribute values: anyone in the realm who may read the asset can fetch them
-through the API. Only give read access to a GOPACS asset to users who may see its credentials, for example by making
-other users restricted and not linking the asset to them.
+Each asset carries its own credentials, so every realm on a manager acts as its own GOPACS participant. The UI shows
+the credentials in plain text, and the API returns them, to every unrestricted user in the realm who may read the asset.
+Restricted users never receive them, not even for assets linked to them, because the credential attributes lack
+`accessRestrictedRead`. Make every user who may not see the credentials a restricted user.
 
 #### Upgrading Existing Installations
 

@@ -26,9 +26,9 @@ Each `Ems Distro Energy Asset` carries its own Distro credentials, so every real
 client. Distro assigns a portfolio to each client and refuses orders for any other, which keeps a realm out of another
 customer's portfolio. A handler does not start while a credential it needs is blank.
 
-The UI conceals the secret attributes, but they are still attribute values: anyone in the realm who may read the asset
-can fetch them through the API. Only give read access to a Distro asset to users who may see its credentials, for
-example by making other users restricted and not linking the asset to them.
+The UI shows the credentials in plain text, and the API returns them, to every unrestricted user in the realm who may
+read the asset. Restricted users never receive them, not even for assets linked to them, because the credential
+attributes lack `accessRestrictedRead`. Make every user who may not see the credentials a restricted user.
 
 ### Getting Started
 
