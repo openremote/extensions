@@ -188,13 +188,10 @@ sequenceDiagram
 **Selection rules:** per poll, the handler keeps only `CONGESTIONMANAGEMENT` / `ANNOUNCEMENT_OPEN` announcements whose
 problem period has not ended and where the contracted EAN is in an effective EAN-effectivity category: one of the eight
 categories GOPACS documents, except `BUY_NONE_SELL_NONE`, where an order helps on neither side. A category outside those
-eight is logged as a warning and skipped. When GOPACS splits the problem period into time spans, a span with an effective
-category and the directly following spans in the same category form a window. The first window that has not ended is the
-order window written to `redispatchStartTime` and `redispatchEndTime`, so the Distro order only covers hours in which it
-helps. Its start stays the same while its first spans end, so an order type and quantity the operator entered are kept.
-Only one window is offered at a time: a later effective span, for example one in another category, is offered once the
-earlier window has ended, and by then the bid window may have closed. Without span times the window is the whole problem
-period. GOPACS keeps listing
+eight is logged as a warning and skipped. When GOPACS splits the problem period into time spans, the first span that has
+not ended and has an effective category decides, together with the directly following spans in the same category. Those
+spans form the order window written to `redispatchStartTime` and `redispatchEndTime`, so the Distro order only covers
+hours in which it helps. Without span times the window is the whole problem period. GOPACS keeps listing
 announcements as open after their problem period ends, but its effectivity endpoint rejects them with HTTP 400
 `MSG_PROBLEM_NOT_OPEN`, so the handler skips them before the effectivity check. An announcement whose bid window has
 closed stays eligible until its problem period ends. The contracted EAN can be in several open announcements at once, so

@@ -491,12 +491,11 @@ public class GOPACSRedispatchHandler {
   }
 
   /**
-   * Finds the first window that has not ended in which GOPACS lists {@code ean} under one of the
-   * {@link #EFFECTIVE_CATEGORIES}: a time span extended over the directly following spans with the
-   * same category. That is the window an order on the EAN helps in, and its start stays the same
-   * when its first spans have ended. Any other category counts as not listed: {@link
-   * #EAN_EFFECTIVITY_NONE} because an order would not help on either side, and an unknown category
-   * because what it means is unknown.
+   * Finds the first time span, among those that have not ended, in which GOPACS lists {@code ean}
+   * under one of the {@link #EFFECTIVE_CATEGORIES}, and extends it over the directly following
+   * spans with the same category. That is the window an order on the EAN helps in. Any other
+   * category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order would not help on
+   * either side, and an unknown category because what it means is unknown.
    */
   static Effectivity effectivityOf(
       String ean, List<EanSolvingEffectivityDto> effectivities, long now) {
@@ -506,7 +505,7 @@ public class GOPACSRedispatchHandler {
     for (int i = 0; i < spans.size(); i++) {
       String category = categories.get(i);
       TimeSpanDto during = timesOf(spans.get(i));
-      if (category == null) {
+      if (category == null || (during != null && during.getEndTime() <= now)) {
         continue;
       }
       TimeSpanDto window = null;
@@ -520,9 +519,6 @@ public class GOPACSRedispatchHandler {
             break;
           }
           windowEnd = next.getEndTime();
-        }
-        if (windowEnd <= now) {
-          continue;
         }
         window = new TimeSpanDto();
         window.setStartTime(during.getStartTime());

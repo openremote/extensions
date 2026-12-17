@@ -217,7 +217,6 @@ class GOPACSRedispatchHandlerTest extends Specification {
     [[0, 1, "BUY_HIGH_SELL_LOW"], [2, 3, "BUY_HIGH_SELL_LOW"]] | ["BUY_HIGH_SELL_LOW", 0, 1]
     [[1, 2, "BUY_LOW_SELL_HIGH"], [0, 1, "BUY_HIGH_SELL_LOW"]] | ["BUY_HIGH_SELL_LOW", 0, 1]
     [[-2, -1, "BUY_HIGH_SELL_LOW"], [-1, 1, "BUY_LOW_SELL_HIGH"]] | ["BUY_LOW_SELL_HIGH", -1, 1]
-    [[-2, -1, "BUY_HIGH_SELL_LOW"], [-1, 1, "BUY_HIGH_SELL_LOW"]] | ["BUY_HIGH_SELL_LOW", -2, 1]
     [[-1, 0, "BUY_HIGH_SELL_LOW"], [0, 1, "BUY_NONE_SELL_NONE"]] | null
   }
 
