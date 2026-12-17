@@ -176,25 +176,6 @@ class DistroGopacsHandlerTest extends Specification {
     "empty window" | [battery()] | BUY | 0 || 0
   }
 
-  def "an order for a window starting at #startAt, at 10:00:#nowSecond, starts at #expected"() {
-    given:
-    long now = seconds("2026-10-22T10:00:00Z") + nowSecond
-
-    expect:
-    DistroGopacsHandler.orderStart(seconds("2026-10-22T${startAt}:00Z") * 1000, now) ==
-            seconds("2026-10-22T${expected}:00Z") * 1000
-
-    where:
-    startAt | nowSecond || expected
-    "14:00" | 0 || "14:00"
-    "10:45" | 0 || "10:45"
-    "10:30" | 0 || "10:30"
-    "10:15" | 0 || "10:30"
-    "09:00" | 0 || "10:30"
-    "09:00" | 899 || "10:30"
-    "09:00" | 900 || "10:45"
-  }
-
   def "expiration #label"() {
     expect:
     DistroGopacsHandler.expirationSeconds(seconds(START), validityEnd, seconds(NOW)) == expected
@@ -221,20 +202,6 @@ class DistroGopacsHandlerTest extends Specification {
     then:
     sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_TYPE) == SELL
     sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_QUANTITY) == 200d
-  }
-
-  def "a window that has begun is sized for the hours an order can still cover"() {
-    given: "a window from 09:00 to 12:00 at 10:00, so an order covers 10:30 to 12:00"
-    announcement("BUY_LOW_SELL_HIGH")
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_START_TIME).setValue(Instant.parse("2026-10-22T09:00:00Z").toEpochMilli())
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_END_TIME).setValue(Instant.parse("2026-10-22T12:00:00Z").toEpochMilli())
-    assert DistroGopacsHandler.quantityKw(batteries, SELL, 1.5) != DistroGopacsHandler.quantityKw(batteries, SELL, 3)
-
-    when:
-    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_EAN_EFFECTIVITY.name, null, "BUY_LOW_SELL_HIGH")
-
-    then:
-    sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_QUANTITY) == DistroGopacsHandler.quantityKw(batteries, SELL, 1.5)
   }
 
   def "an announcement neither side helps clears the suggestion"() {
@@ -306,22 +273,6 @@ class DistroGopacsHandlerTest extends Specification {
     (sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY) as Map).action == "CREATED"
   }
 
-  def "confirming orders the rest of a window that has begun, from the first quarter-hour Distro takes"() {
-    given:
-    announcement("BUY_LOW_SELL_HIGH")
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_START_TIME).setValue(Instant.parse("2026-10-22T09:00:00Z").toEpochMilli())
-    order(SELL, 200, 45)
-
-    when:
-    handler.processAttributeChange(EmsDistroEnergyAsset.GOPACS_CONFIRM_ORDER.name, false, true)
-
-    then:
-    1 * resource.createOrder(PORTFOLIO, {
-      it.start() == seconds("2026-10-22T10:30:00Z") && it.end() == seconds(END)
-    }) >>
-    stored("ref", "PENDING", ANNOUNCEMENT)
-  }
-
   def "confirming rounds the quantity down to 100 kW steps and the price to cents"() {
     given:
     announcement("BUY_LOW_SELL_HIGH")
@@ -363,7 +314,6 @@ class DistroGopacsHandlerTest extends Specification {
     announcement("BUY_LOW_SELL_HIGH")
     order(SELL, quantityKw, price)
     asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_START_TIME).setValue(start)
-    asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_END_TIME).setValue(end)
     asset.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_BID_VALIDITY_END).setValue(validityEnd)
 
     when:
@@ -374,10 +324,10 @@ class DistroGopacsHandlerTest extends Specification {
     (sentValue(EmsDistroEnergyAsset.GOPACS_ORDER_HISTORY) as Map).detail == detail
 
     where:
-    label | quantityKw | price | start | end | validityEnd || detail
-    "a quantity rounded to 0" | 99 | 45 | START | END | VALIDITY_END || "quantity 99.0 kW is below the 100 kW minimum"
-    "a window that ends before Distro's earliest start" | 200 | 45 | NOW | Instant.parse("2026-10-22T10:30:00Z").toEpochMilli() | VALIDITY_END || "no quarter-hour of the window starts more than 15 minutes from now"
-    "bid validity end passed" | 200 | 45 | START | END | NOW || "bid validity end has passed"
+    label | quantityKw | price | start | validityEnd || detail
+    "a quantity rounded to 0" | 99 | 45 | START | VALIDITY_END || "quantity 99.0 kW is below the 100 kW minimum"
+    "less than 15 minutes left" | 200 | 45 | Instant.parse("2026-10-22T10:15:00Z").toEpochMilli() | VALIDITY_END || "window starts in less than 15 minutes"
+    "bid validity end passed" | 200 | 45 | START | NOW || "bid validity end has passed"
   }
 
   def "a failed create is recorded with its request and nothing is tracked"() {

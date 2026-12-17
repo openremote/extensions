@@ -45,7 +45,6 @@ class GOPACSRedispatchHandlerTest extends Specification {
   static final String ASSET_ID = "gopacsAsset1"
   static final String EAN = "871685920001768800"
   static final long NOW = 1_796_000_000_000L
-  static final long H = 3_600_000L
 
   EmsGOPACSAsset asset
   List<AttributeEvent> sent
@@ -178,7 +177,7 @@ class GOPACSRedispatchHandlerTest extends Specification {
     }
 
     when:
-    def effectivity = GOPACSRedispatchHandler.effectivityOf(EAN, effectivities, NOW)
+    def effectivity = GOPACSRedispatchHandler.effectivityOf(EAN, effectivities)
 
     then:
     (effectivity instanceof GOPACSRedispatchHandler.Effectivity.Listed
@@ -192,50 +191,6 @@ class GOPACSRedispatchHandlerTest extends Specification {
     [[]]                                              | null
     [["BUY_NONE_SELL_NONE"], ["BUY_HIGH_SELL_LOW"]]   | "BUY_HIGH_SELL_LOW"
     [["BUY_SOME_SELL_NONE"]]                          | null
-  }
-
-  def "spans #spans give the order window #expected"() {
-    given: "spans as [start hour, end hour, category], relative to now"
-    def effectivities = spans.collect { start, end, category ->
-      span(NOW + start * H, NOW + end * H, [(category): [EAN] as Set])
-    }
-
-    when:
-    def effectivity = GOPACSRedispatchHandler.effectivityOf(EAN, effectivities, NOW)
-
-    then:
-    (effectivity instanceof GOPACSRedispatchHandler.Effectivity.Listed
-            ? [effectivity.category(), effectivity.window().startTime, effectivity.window().endTime]
-            : null) == (expected == null ? null : [expected[0], NOW + expected[1] * H, NOW + expected[2] * H])
-
-    where:
-    spans | expected
-    [[0, 1, "BUY_LOW_SELL_HIGH"]] | ["BUY_LOW_SELL_HIGH", 0, 1]
-    [[0, 1, "BUY_HIGH_SELL_LOW"], [1, 3, "BUY_NONE_SELL_NONE"]] | ["BUY_HIGH_SELL_LOW", 0, 1]
-    [[0, 1, "BUY_NONE_SELL_NONE"], [1, 3, "BUY_HIGH_SELL_LOW"]] | ["BUY_HIGH_SELL_LOW", 1, 3]
-    [[0, 1, "BUY_HIGH_SELL_LOW"], [1, 2, "BUY_HIGH_SELL_LOW"], [2, 3, "BUY_LOW_SELL_HIGH"]] | ["BUY_HIGH_SELL_LOW", 0, 2]
-    [[0, 1, "BUY_HIGH_SELL_LOW"], [2, 3, "BUY_HIGH_SELL_LOW"]] | ["BUY_HIGH_SELL_LOW", 0, 1]
-    [[1, 2, "BUY_LOW_SELL_HIGH"], [0, 1, "BUY_HIGH_SELL_LOW"]] | ["BUY_HIGH_SELL_LOW", 0, 1]
-    [[-2, -1, "BUY_HIGH_SELL_LOW"], [-1, 1, "BUY_LOW_SELL_HIGH"]] | ["BUY_LOW_SELL_HIGH", -1, 1]
-    [[-1, 0, "BUY_HIGH_SELL_LOW"], [0, 1, "BUY_NONE_SELL_NONE"]] | null
-  }
-
-  def "writes the order window to the start and end time, or the problem period without one"() {
-    given: "a problem period from 3 to 4 hours from now"
-    handler.announcements = [endingAt("a", NOW + 4 * H)]
-    handler.effectivities = [a: new GOPACSRedispatchHandler.Effectivity.Listed("BUY_HIGH_SELL_LOW", window, [])]
-
-    when:
-    handler.pollAndProcess()
-
-    then:
-    sentValue(EmsGOPACSAsset.REDISPATCH_START_TIME.name) == NOW + start * H
-    sentValue(EmsGOPACSAsset.REDISPATCH_END_TIME.name) == NOW + end * H
-
-    where:
-    window | start | end
-    null | 3 | 4
-    timeSpan(NOW + 3 * H, NOW + 3.5 * H as long) | 3 | 3.5
   }
 
   def "shows span times in Dutch time, whatever zone the server runs in"() {
@@ -306,22 +261,18 @@ class GOPACSRedispatchHandlerTest extends Specification {
     return announcement
   }
 
-  static TimeSpanDto timeSpan(long start, long end) {
-    def timeSpan = new TimeSpanDto()
-    timeSpan.setStartTime(start)
-    timeSpan.setEndTime(end)
-    return timeSpan
-  }
-
   static EanSolvingEffectivityDto span(long start, long end, Map<String, Set<String>> eansByCategory) {
+    def during = new TimeSpanDto()
+    during.setStartTime(start)
+    during.setEndTime(end)
     def span = new EanSolvingEffectivityDto()
-    span.setDuring(timeSpan(start, end))
+    span.setDuring(during)
     span.setEansByCategory(eansByCategory)
     return span
   }
 
   static GOPACSRedispatchHandler.Effectivity listed() {
-    return new GOPACSRedispatchHandler.Effectivity.Listed("BUY_LOW_SELL_HIGH", null, [])
+    return new GOPACSRedispatchHandler.Effectivity.Listed("BUY_LOW_SELL_HIGH", [])
   }
 
   Object sentValue(String attributeName) {
