@@ -286,8 +286,7 @@ sequenceDiagram
 `BUY_NONE_SELL_NONE` suggests nothing. On `BUY_MODERATE_SELL_MODERATE` the side the batteries can offer more of wins,
 `BUY` on a draw. `BUY` means consume more (charge) and `SELL` means consume less (discharge).
 
-**Quantity** is the constant power the batteries under the parent optimization asset can hold for the part of the window
-an order can still cover (see the order start below):
+**Quantity** is the constant power the batteries under the parent optimization asset can hold for the whole window:
 
 - Only batteries allowed to charge (`BUY`) or discharge (`SELL`) and not `disconnected` count
 - Per battery, the lower of its power and its energy over the window:
@@ -304,11 +303,9 @@ when they are copied in while it is not running. A type or quantity entered afte
 #### Placing an Order
 
 On `gopacsConfirmOrder` the handler rounds the quantity down to 100 kW steps and the price to cents, as Distro takes at
-most one decimal in MW and two in EUR/MWh. It strips the `ean.` prefix GOPACS uses from the EAN. Distro needs an order to
-expire at least 15 minutes before its start and in the future, so when `gopacsStartTime` is less than 15 minutes away or
-has passed, the order starts at the first quarter-hour more than 15 minutes from now instead. The rest of a window that
-has already begun can still be ordered. It then checks that there is an announcement, an 18-digit EAN, a `BUY` or `SELL`
-type, a quantity of at least 100 kW, a price, and a window with time left after that start. When `gopacsBidValidityEnd` is
+most one decimal in MW and two in EUR/MWh. It strips the `ean.` prefix GOPACS uses from the EAN. It then checks that
+there is an announcement, an 18-digit EAN, a `BUY` or `SELL` type, a quantity of at least 100 kW, a price, and a
+non-empty window that starts more than 15 minutes from now (Distro's latest expiry). When `gopacsBidValidityEnd` is
 known it must not have passed, as GOPACS no longer takes bids for the announcement after it. A failed check is logged
 and recorded as `REFUSED` in `gopacsOrderHistory`. The order is sent with:
 
@@ -316,7 +313,7 @@ and recorded as `REFUSED` in `gopacsOrderHistory`. The order is sent with:
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `reference`            | A new random UUID                                                                                                                         |
 | `quantity`             | `gopacsOrderQuantity` in MW                                                                                                               |
-| `start`, `end`         | The order start above and `gopacsEndTime`, in Unix seconds                                                                                |
+| `start`, `end`         | `gopacsStartTime`, `gopacsEndTime` in Unix seconds                                                                                        |
 | `metadata`             | `{"announcementId": <gopacsAnnouncementId>, "assetId": <asset id>}`, which links the order to its announcement and asset                  |
 | `customExpirationTime` | `gopacsBidValidityEnd` rounded down to a quarter-hour, unless it is unknown, passed, or after Distro's default of 15 minutes before start |
 
