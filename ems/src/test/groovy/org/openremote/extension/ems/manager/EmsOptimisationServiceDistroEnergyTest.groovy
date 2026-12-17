@@ -76,7 +76,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     // Saving a Distro asset looks for a GOPACS sibling to copy the announcement inputs from.
     assetStorageService.findAll(_) >> []
 
-    handlerConfig = [(DistroEnergyHandler.DISTRO_ENERGY_CLIENT_KEY): "test-key"]
+    handlerConfig = [:]
     def handlerContainer = Stub(Container) {
       getConfig() >> { handlerConfig }
       getService(TimerService) >> Stub(TimerService)
@@ -100,9 +100,9 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     service.distroEnergyHandlerFactory = new DistroEnergyHandler.Factory(handlerContainer) {
               @Override
               DistroEnergyHandler createHandler(
-                      String assetId, AttributeRef powerNetAttributeRef, String portfolio) {
+                      String assetId, AttributeRef powerNetAttributeRef, String portfolio, String clientKey) {
                 def handler = new RecordingDistroEnergyHandler(
-                        assetId, powerNetAttributeRef, portfolio, handlerContainer)
+                        assetId, powerNetAttributeRef, portfolio, clientKey, handlerContainer)
                 createdHandlers << handler
                 return handler
               }
@@ -110,24 +110,30 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     def gopacsResource = Stub(DistroGopacsResource)
     service.distroGopacsHandlerFactory = new DistroGopacsHandler.Factory(gopacsContainer) {
               @Override
-              DistroGopacsHandler createHandler(String assetId, String portfolio) {
-                def handler = new RecordingDistroGopacsHandler(assetId, portfolio, gopacsContainer, gopacsResource)
+              DistroGopacsHandler createHandler(
+                      String assetId, String portfolio, DistroGopacsHandler.Credentials credentials) {
+                def handler = new RecordingDistroGopacsHandler(
+                        assetId, portfolio, credentials, gopacsContainer, gopacsResource)
                 createdGopacsHandlers << handler
                 return handler
               }
             }
   }
 
-  private static EmsDistroEnergyAsset gopacsAsset(Boolean enabled, String portfolio = "portfolio-a") {
+  private static EmsDistroEnergyAsset gopacsAsset(
+          Boolean enabled, String portfolio = "portfolio-a", String clientSecret = "secret-a") {
     def asset = new EmsDistroEnergyAsset("distro").setId(ASSET_ID).setParentId(PARENT_ID)
             .setGopacsEnabled(enabled)
             .setGopacsPortfolio(portfolio)
+            .setGopacsClientId("client-a")
+            .setGopacsClientSecret(clientSecret)
     asset.setPortfolio("day-ahead-portfolio")
     return asset
   }
 
-  private static EmsDistroEnergyAsset distroAsset(String portfolio = "portfolio-a") {
+  private static EmsDistroEnergyAsset distroAsset(String portfolio = "portfolio-a", String clientKey = "key-a") {
     def asset = new EmsDistroEnergyAsset("distro").setId(ASSET_ID).setParentId(PARENT_ID)
+            .setClientKey(clientKey)
     asset.setPortfolio(portfolio)
     return asset
   }
@@ -141,9 +147,50 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
 
-    then:
+    then: "it submits with the asset's own client key"
     createdHandlers.size() == 1
     createdHandlers[0].deployCount == 1
+    createdHandlers[0].clientKey == "key-a"
+  }
+
+  def "no handler starts without a clientKey on the asset"() {
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a", clientKey)))
+
+    then:
+    noExceptionThrown()
+    createdHandlers.isEmpty()
+
+    where:
+    clientKey << [null, "  "]
+  }
+
+  def "writing the clientKey attribute restarts the handler with the new key"() {
+    given:
+    def asset = distroAsset()
+    assetStorageService.find(ASSET_ID) >> asset
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    def original = createdHandlers[0]
+
+    when: "the clientKey is written as an attribute, as the UI does"
+    asset.setClientKey("key-b")
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, "key-b"))
+
+    then: "the old handler stops and a new one submits with the new key"
+    original.undeployCount == 1
+    createdHandlers.size() == 2
+    createdHandlers[1].clientKey == "key-b"
+    createdHandlers[1].deployCount == 1
+
+    when: "the clientKey is cleared"
+    asset.setClientKey(null)
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, null))
+
+    then: "the handler stops and none replaces it"
+    createdHandlers[1].undeployCount == 1
+    createdHandlers.size() == 2
   }
 
   def "DELETE undeploys the handler keyed by asset id, not portfolio"() {
@@ -172,6 +219,51 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     createdHandlers[1].deployCount == 1
   }
 
+  def "UPDATE that leaves the portfolio, client key and parent alone keeps the handler"() {
+    given:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset()))
+
+    then:
+    createdHandlers.size() == 1
+    createdHandlers[0].undeployCount == 0
+  }
+
+  def "UPDATE that moves the asset to another parent restarts the handler on that parent's forecast"() {
+    given:
+    assetStorageService.find("optimisationAsset2", false, EmsEnergyOptimisationAsset.class) >>
+            new EmsEnergyOptimisationAsset("parent2")
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset().setParentId("optimisationAsset2")))
+
+    then:
+    createdHandlers[0].undeployCount == 1
+    createdHandlers.size() == 2
+    createdHandlers[1].powerNetAttributeRef.id == "optimisationAsset2"
+  }
+
+  def "a save that changes the client key ends with one handler through the attribute event it raises"() {
+    given:
+    def saved = distroAsset("portfolio-a", "key-b")
+    assetStorageService.find(ASSET_ID) >> saved
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+
+    when: "the save arrives as a persistence event and as an attribute event"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, saved))
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, "key-b"))
+
+    then: "the handler restarts once, with the new key"
+    createdHandlers[0].undeployCount == 1
+    createdHandlers.size() == 2
+    createdHandlers[1].clientKey == "key-b"
+    createdHandlers[1].undeployCount == 0
+  }
+
   def "config the handler rejects is caught by the service rather than failing it: #label"() {
     given:
     handlerConfig[key] = value
@@ -185,7 +277,6 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
     where:
     label | key | value
-    "blank client key" | DistroEnergyHandler.DISTRO_ENERGY_CLIENT_KEY | "  "
     "zero interval" | DistroEnergyHandler.DISTRO_ENERGY_REQUEST_INTERVAL | "0"
     "negative interval" | DistroEnergyHandler.DISTRO_ENERGY_REQUEST_INTERVAL | "-5"
     "non-numeric interval" | DistroEnergyHandler.DISTRO_ENERGY_REQUEST_INTERVAL | "hourly"
@@ -195,10 +286,11 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
 
-    then: "it places orders under the asset's portfolio"
+    then: "it places orders under the asset's portfolio with the asset's own client"
     createdGopacsHandlers.size() == 1
     createdGopacsHandlers[0].deployCount == 1
     createdGopacsHandlers[0].portfolio == "portfolio-a"
+    createdGopacsHandlers[0].credentials == new DistroGopacsHandler.Credentials("client-a", "secret-a")
 
     when: "the asset is saved again while still enabled"
     service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true)))
@@ -328,6 +420,73 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     portfolio << [null, "  "]
   }
 
+  def "no GOPACS order handler starts without the asset's client credentials"() {
+    given:
+    def asset = gopacsAsset(true).setGopacsClientId(clientId).setGopacsClientSecret(clientSecret)
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+
+    then:
+    noExceptionThrown()
+    createdGopacsHandlers.isEmpty()
+
+    where:
+    clientId | clientSecret
+    null | "secret-a"
+    "client-a" | null
+    "  " | "secret-a"
+    "client-a" | "  "
+  }
+
+  def "a credential change restarts the GOPACS order handler and keeps its orders"() {
+    given:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a")))
+
+    when: "the secret is rotated"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b")))
+
+    then: "the old handler leaves its open orders for the new one, which uses the new secret"
+    createdGopacsHandlers[0].undeployCalls == [false]
+    createdGopacsHandlers.size() == 2
+    createdGopacsHandlers[1].credentials.clientSecret() == "secret-b"
+    createdGopacsHandlers[1].deployCount == 1
+  }
+
+  def "clearing a credential stops the GOPACS order handler for good"() {
+    given:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", null)))
+
+    then: "its open orders are canceled, since nothing could track them afterwards"
+    createdGopacsHandlers[0].undeployCalls == [true]
+    createdGopacsHandlers.size() == 1
+  }
+
+  def "writing a credential attribute restarts the GOPACS order handler"() {
+    given:
+    def asset = gopacsAsset(true)
+    assetStorageService.find(ASSET_ID) >> asset
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+
+    when: "the client secret is written as an attribute, as the UI does"
+    asset.setGopacsClientSecret("secret-b")
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET.name, "secret-b"))
+
+    then:
+    createdGopacsHandlers[0].undeployCalls == [false]
+    createdGopacsHandlers.size() == 2
+    createdGopacsHandlers[1].credentials.clientSecret() == "secret-b"
+  }
+
+  def "the client secret never appears in the credentials' string form"() {
+    expect:
+    !new DistroGopacsHandler.Credentials("client-a", "secret-a").toString().contains("secret-a")
+  }
+
   // Records deploy()/undeploy() calls instead of polling Distro.
   static class RecordingDistroGopacsHandler extends DistroGopacsHandler {
     int deployCount = 0
@@ -335,8 +494,9 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     List<String> events = []
 
     RecordingDistroGopacsHandler(
-    String assetId, String portfolio, Container container, DistroGopacsResource resource) {
-      super(assetId, portfolio, container, resource)
+    String assetId, String portfolio, DistroGopacsHandler.Credentials credentials,
+    Container container, DistroGopacsResource resource) {
+      super(assetId, portfolio, credentials, container, resource)
     }
 
     @Override
@@ -361,8 +521,8 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     int undeployCount = 0
 
     RecordingDistroEnergyHandler(
-    String assetId, AttributeRef powerNetAttributeRef, String portfolio, Container container) {
-      super(assetId, powerNetAttributeRef, portfolio, container)
+    String assetId, AttributeRef powerNetAttributeRef, String portfolio, String clientKey, Container container) {
+      super(assetId, powerNetAttributeRef, portfolio, clientKey, container)
     }
 
     @Override

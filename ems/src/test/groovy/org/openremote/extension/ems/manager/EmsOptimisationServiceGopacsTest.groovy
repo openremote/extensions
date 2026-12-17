@@ -32,7 +32,6 @@ import org.openremote.model.attribute.Attribute
 import org.openremote.model.attribute.AttributeEvent
 import org.openremote.model.util.ValueUtil
 import org.openremote.model.value.AttributeDescriptor
-import spock.lang.Shared
 import spock.lang.Specification
 
 import java.util.concurrent.ScheduledExecutorService
@@ -62,7 +61,6 @@ class EmsOptimisationServiceGopacsTest extends Specification {
   static final String EAN = "ean.265987182507322951"
   static final String OTHER_EAN = "ean.265987182507322952"
 
-  @Shared File privateKeyFile
   List<RecordingGOPACSHandler> createdHandlers
   List<RecordingRedispatchHandler> createdRedispatchHandlers
   Map<String, EmsGOPACSAsset> storedAssets
@@ -76,23 +74,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     // registration, which real asset construction needs; a plain Specification has no container
     // to do this at startup.
     ValueUtil.initialise(null)
-    // The constructor only checks the file is readable and reads it into a field; the key is never
-    // used because the recording subclass never sends anything.
-    privateKeyFile = File.createTempFile("gopacs-test-key", ".txt")
-    privateKeyFile.text = "not-a-real-key"
-  }
-
-  def cleanupSpec() {
-    privateKeyFile.delete()
   }
 
   def setup() {
     def handlerContainer = Stub(Container) {
-      getConfig() >> [
-        (GOPACSHandler.GOPACS_CLIENT_ID): "client-id",
-        (GOPACSHandler.GOPACS_CLIENT_SECRET): "client-secret",
-        (GOPACSHandler.GOPACS_PRIVATE_KEY_FILE): privateKeyFile.absolutePath,
-      ]
+      getConfig() >> [:]
       getService(AssetProcessingService) >> Stub(AssetProcessingService)
       getService(AssetStorageService) >> Stub(AssetStorageService)
       getService(AssetPredictedDatapointService) >> Stub(AssetPredictedDatapointService)
@@ -115,12 +101,14 @@ class EmsOptimisationServiceGopacsTest extends Specification {
             .build()
     service.gopacsHandlerFactory = new GOPACSHandler.Factory(handlerContainer) {
               @Override
-              GOPACSHandler createHandler(String contractedEan, String realm, String assetId) {
+              GOPACSHandler createHandler(
+                      String contractedEan, String realm, String assetId,
+                      GOPACSHandler.Credentials credentials) {
                 if (createFailure != null) {
                   throw createFailure
                 }
-                def handler =
-                        new RecordingGOPACSHandler(contractedEan, realm, assetId, handlerContainer)
+                def handler = new RecordingGOPACSHandler(
+                        contractedEan, realm, assetId, credentials, handlerContainer)
                 handler.deployFailure = deployFailure
                 createdHandlers << handler
                 return handler
@@ -130,9 +118,9 @@ class EmsOptimisationServiceGopacsTest extends Specification {
             new GOPACSRedispatchHandler.Factory(handlerContainer) {
               @Override
               GOPACSRedispatchHandler createHandler(
-                      String contractedEan, String realm, String assetId) {
-                def handler =
-                        new RecordingRedispatchHandler(contractedEan, realm, assetId, handlerContainer)
+                      String contractedEan, String realm, String assetId, String apiKey) {
+                def handler = new RecordingRedispatchHandler(
+                        contractedEan, realm, assetId, apiKey, handlerContainer)
                 createdRedispatchHandlers << handler
                 return handler
               }
@@ -144,6 +132,9 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     def asset = new EmsGOPACSAsset("gopacs").setId(assetId).setRealm(REALM)
     asset.getAttributes().getOrCreate(EmsGOPACSAsset.CONTRACTED_EAN).setValue(ean)
     asset.setRedispatchEnabled(redispatchEnabled)
+    // Never used to sign or authenticate: the recording handlers send nothing.
+    asset.setClientId("client-id").setClientSecret("client-secret").setPrivateKey("not-a-real-key")
+            .setRedispatchApiKey("api-key")
     return asset
   }
 
@@ -198,10 +189,12 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
 
-    then:
+    then: "it runs with the asset's own credentials"
     createdHandlers.size() == 1
     createdHandlers[0].contractedEAN == EAN
     createdHandlers[0].deployCount == 1
+    createdHandlers[0].credentials ==
+            new GOPACSHandler.Credentials("client-id", "client-secret", "not-a-real-key")
 
     and: "no redispatch poller, since redispatch is not enabled on the asset"
     createdRedispatchHandlers.isEmpty()
@@ -538,8 +531,8 @@ class EmsOptimisationServiceGopacsTest extends Specification {
   }
 
   def "a handler that fails to construct does not throw out of the service"() {
-    given: "GOPACS config the handler constructor rejects, such as missing OAuth credentials"
-    createFailure = new RuntimeException("GOPACS_CLIENT_ID or GOPACS_CLIENT_SECRET not defined")
+    given: "GOPACS config the handler constructor rejects, such as an unusable URL"
+    createFailure = new IllegalArgumentException("unusable URL")
 
     when:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
@@ -579,6 +572,106 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     createdHandlers[1].undeployCount == 0
   }
 
+  def "no GOPACS handler deploys while the asset lacks #attribute.name"() {
+    given:
+    def asset = gopacsAsset()
+    asset.getAttributes().getOrCreate(attribute).setValue(value)
+
+    when:
+    save(PersistenceEvent.Cause.CREATE, asset)
+
+    then:
+    noExceptionThrown()
+    createdHandlers.isEmpty()
+
+    where:
+    attribute | value
+    EmsGOPACSAsset.CLIENT_ID | null
+    EmsGOPACSAsset.CLIENT_SECRET | "  "
+    EmsGOPACSAsset.PRIVATE_KEY | null
+  }
+
+  def "a credential change redeploys the GOPACS handler and leaves the redispatch poller alone"() {
+    given:
+    def asset = gopacsAsset(EAN, ASSET_ID, true)
+    save(PersistenceEvent.Cause.CREATE, asset)
+
+    when: "the private key is replaced"
+    asset.setPrivateKey("another-key")
+    save(PersistenceEvent.Cause.UPDATE, asset)
+
+    then: "one replacement signs with the new key"
+    createdHandlers.size() == 2
+    createdHandlers[0].undeployCount == 1
+    createdHandlers[1].credentials.privateKey() == "another-key"
+    createdHandlers[1].deployCount == 1
+
+    and:
+    createdRedispatchHandlers.size() == 1
+    createdRedispatchHandlers[0].stopCount == 0
+  }
+
+  def "clearing a GOPACS credential undeploys the handler"() {
+    given:
+    def asset = gopacsAsset()
+    save(PersistenceEvent.Cause.CREATE, asset)
+
+    when:
+    asset.setClientSecret(null)
+    save(PersistenceEvent.Cause.UPDATE, asset)
+
+    then:
+    createdHandlers.size() == 1
+    createdHandlers[0].undeployCount == 1
+  }
+
+  def "the private key is read without surrounding whitespace"() {
+    when:
+    save(PersistenceEvent.Cause.CREATE, gopacsAsset().setPrivateKey("  not-a-real-key\n"))
+
+    then:
+    createdHandlers[0].credentials.privateKey() == "not-a-real-key"
+  }
+
+  def "the redispatch poller follows the asset's API key"() {
+    given: "redispatch enabled without an API key"
+    def asset = gopacsAsset(EAN, ASSET_ID, true).setRedispatchApiKey(null)
+    save(PersistenceEvent.Cause.CREATE, asset)
+
+    expect: "no poller, while the GOPACS handler runs regardless"
+    createdRedispatchHandlers.isEmpty()
+    createdHandlers.size() == 1
+
+    when: "the API key is set"
+    asset.setRedispatchApiKey("key-a")
+    save(PersistenceEvent.Cause.UPDATE, asset)
+
+    then:
+    createdRedispatchHandlers.size() == 1
+    createdRedispatchHandlers[0].apiKey == "key-a"
+    createdRedispatchHandlers[0].startCount == 1
+
+    when: "it changes"
+    asset.setRedispatchApiKey("key-b")
+    save(PersistenceEvent.Cause.UPDATE, asset)
+
+    then: "one replacement polls with the new key, and the GOPACS handler is left alone"
+    createdRedispatchHandlers.size() == 2
+    createdRedispatchHandlers[0].stopCount == 1
+    createdRedispatchHandlers[1].apiKey == "key-b"
+    createdHandlers.size() == 1
+    createdHandlers[0].undeployCount == 0
+  }
+
+  def "the secret and private key never appear in the credentials' string form"() {
+    when:
+    def text = new GOPACSHandler.Credentials("client-id", "client-secret", "private-key").toString()
+
+    then:
+    !text.contains("client-secret")
+    !text.contains("private-key")
+  }
+
   // Records deploy()/undeploy() calls instead of deploying the JAX-RS endpoint or closing the client.
   static class RecordingGOPACSHandler extends GOPACSHandler {
     int deployCount = 0
@@ -586,8 +679,9 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     RuntimeException deployFailure
 
     RecordingGOPACSHandler(
-    String contractedEan, String realm, String assetId, Container container) {
-      super(contractedEan, realm, assetId, container)
+    String contractedEan, String realm, String assetId, GOPACSHandler.Credentials credentials,
+    Container container) {
+      super(contractedEan, realm, assetId, credentials, container)
     }
 
     @Override
@@ -610,8 +704,8 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     int stopCount = 0
 
     RecordingRedispatchHandler(
-    String contractedEan, String realm, String assetId, Container container) {
-      super(contractedEan, realm, assetId, container)
+    String contractedEan, String realm, String assetId, String apiKey, Container container) {
+      super(contractedEan, realm, assetId, apiKey, container)
     }
 
     @Override

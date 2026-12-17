@@ -38,6 +38,24 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
   public static final AttributeDescriptor<String> CONTRACTED_EAN =
       new AttributeDescriptor<>("contractedEAN", ValueType.TEXT);
 
+  // --- Credentials, per asset so each realm brings its own GOPACS participant ---
+
+  /** OAuth2 client ID from GOPACS, used to look up participants in the address book. */
+  public static final AttributeDescriptor<String> CLIENT_ID =
+      new AttributeDescriptor<>("clientId", ValueType.TEXT);
+
+  public static final AttributeDescriptor<String> CLIENT_SECRET =
+      new AttributeDescriptor<>(
+          "clientSecret", ValueType.TEXT, new MetaItem<>(MetaItemType.SECRET));
+
+  /**
+   * Ed25519 private key that signs outgoing UFTP messages, as the key itself rather than a path.
+   * Not multiline: the Base64 key is one line, and a multiline value would not get a password
+   * field.
+   */
+  public static final AttributeDescriptor<String> PRIVATE_KEY =
+      new AttributeDescriptor<>("privateKey", ValueType.TEXT, new MetaItem<>(MetaItemType.SECRET));
+
   public static final AttributeDescriptor<Double> CURRENT_POWER_FLEX_REQUEST =
       new AttributeDescriptor<>(
               "currentPowerFlexRequest",
@@ -92,6 +110,11 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
 
   public static final AttributeDescriptor<Boolean> REDISPATCH_ENABLED =
       new AttributeDescriptor<>("redispatchEnabled", ValueType.BOOLEAN);
+
+  /** API key from the GOPACS UI, used to resolve the EAN effectivity of an announcement. */
+  public static final AttributeDescriptor<String> REDISPATCH_API_KEY =
+      new AttributeDescriptor<>(
+          "redispatchApiKey", ValueType.TEXT, new MetaItem<>(MetaItemType.SECRET));
 
   // --- Redispatch status attributes (read-only, system-updated) ---
 
@@ -219,10 +242,43 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
     return getAttributes().getValue(CONTRACTED_EAN);
   }
 
+  public Optional<String> getClientId() {
+    return getAttributes().getValue(CLIENT_ID);
+  }
+
+  public Optional<String> getClientSecret() {
+    return getAttributes().getValue(CLIENT_SECRET);
+  }
+
+  public Optional<String> getPrivateKey() {
+    return getAttributes().getValue(PRIVATE_KEY);
+  }
+
+  // --- UFTP setters ---
+
+  public EmsGOPACSAsset setClientId(String clientId) {
+    getAttributes().getOrCreate(CLIENT_ID).setValue(clientId);
+    return this;
+  }
+
+  public EmsGOPACSAsset setClientSecret(String clientSecret) {
+    getAttributes().getOrCreate(CLIENT_SECRET).setValue(clientSecret);
+    return this;
+  }
+
+  public EmsGOPACSAsset setPrivateKey(String privateKey) {
+    getAttributes().getOrCreate(PRIVATE_KEY).setValue(privateKey);
+    return this;
+  }
+
   // --- Redispatch getters ---
 
   public Optional<Boolean> getRedispatchEnabled() {
     return getAttributes().getValue(REDISPATCH_ENABLED);
+  }
+
+  public Optional<String> getRedispatchApiKey() {
+    return getAttributes().getValue(REDISPATCH_API_KEY);
   }
 
   public Optional<String> getRedispatchAnnouncementId() {
@@ -245,6 +301,11 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
 
   public EmsGOPACSAsset setRedispatchEnabled(Boolean enabled) {
     getAttributes().getOrCreate(REDISPATCH_ENABLED).setValue(enabled);
+    return this;
+  }
+
+  public EmsGOPACSAsset setRedispatchApiKey(String apiKey) {
+    getAttributes().getOrCreate(REDISPATCH_API_KEY).setValue(apiKey);
     return this;
   }
 

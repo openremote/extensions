@@ -89,6 +89,16 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
               EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY,
                   EmsDistroEnergyAsset.GOPACS_EAN_EFFECTIVITY);
 
+  /** Attributes of an {@link EmsGOPACSAsset} that start, restart or stop its handlers. */
+  private static final Set<String> GOPACS_LIFECYCLE_ATTRIBUTES =
+      Set.of(
+          EmsGOPACSAsset.CONTRACTED_EAN.getName(),
+          EmsGOPACSAsset.CLIENT_ID.getName(),
+          EmsGOPACSAsset.CLIENT_SECRET.getName(),
+          EmsGOPACSAsset.PRIVATE_KEY.getName(),
+          EmsGOPACSAsset.REDISPATCH_ENABLED.getName(),
+          EmsGOPACSAsset.REDISPATCH_API_KEY.getName());
+
   protected GOPACSHandler.Factory gopacsHandlerFactory;
   protected GOPACSRedispatchHandler.Factory gopacsRedispatchHandlerFactory;
   protected DistroEnergyHandler.Factory distroEnergyHandlerFactory;
@@ -109,8 +119,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
   private final Object gopacsLifecycleLock = new Object();
 
   // Keyed by asset id rather than portfolio: unlike GOPACS there is no external routing key, and
-  // the asset id stays stable when the portfolio is edited.
+  // the asset id stays stable when the portfolio is edited. Only touched under the lock, which a
+  // save needs for the same reason as gopacsLifecycleLock.
   private final Map<String, DistroEnergyHandler> distroEnergyHandlerMap = new HashMap<>();
+  private final Object distroEnergyLifecycleLock = new Object();
   // Keyed by asset id. Reconciled from the persistence route and the attribute event subscription,
   // so the check-then-start runs under a lock for the same reason as gopacsLifecycleLock.
   private final Map<String, DistroGopacsHandler> distroGopacsHandlerMap = new ConcurrentHashMap<>();
@@ -178,8 +190,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       gopacsRedispatchHandlerMap.forEach((ean, handler) -> handler.stopPolling());
       gopacsRedispatchHandlerMap.clear();
     }
-    distroEnergyHandlerMap.forEach((assetId, handler) -> handler.undeploy());
-    distroEnergyHandlerMap.clear();
+    synchronized (distroEnergyLifecycleLock) {
+      distroEnergyHandlerMap.forEach((assetId, handler) -> handler.undeploy());
+      distroEnergyHandlerMap.clear();
+    }
     synchronized (distroGopacsLifecycleLock) {
       // Open orders stay at Distro: the next start restores and keeps tracking them.
       distroGopacsHandlerMap.forEach((assetId, handler) -> handler.undeploy(false));
@@ -249,7 +263,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                 .attributeName(EmsDistroEnergyAsset.PORTFOLIO.getName()))
         .stream()
         .map(asset -> (EmsDistroEnergyAsset) asset)
-        .forEach(this::startDistroEnergyHandler);
+        .forEach(this::reconcileDistroEnergyHandler);
 
     // Start Distro GOPACS order handler for every Distro Energy asset that has it enabled
     services
@@ -382,7 +396,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
             assetId, EmsEnergyOptimisationAsset.POWER_LIMIT_MINIMUM_PROFILE_TOTAL.getName());
   }
 
-  private void startGopacsHandler(String contractedEan, String realm, String assetId) {
+  private void startGopacsHandler(
+      String contractedEan, String realm, String assetId, GOPACSHandler.Credentials credentials) {
     if (contractedEan.isBlank()) {
       LOG.warning("Unable to deploy GOPACS because EAN is blank");
       return;
@@ -393,10 +408,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     stopGopacsHandler(contractedEan);
     GOPACSHandler handler;
     try {
-      handler = gopacsHandlerFactory.createHandler(contractedEan, realm, assetId);
+      handler = gopacsHandlerFactory.createHandler(contractedEan, realm, assetId, credentials);
     } catch (Exception e) {
-      // Missing OAuth credentials or private key, or an unusable client. GOPACS stays down for this
-      // EAN, but this runs from start() too, so it must not take down the rest of the EMS service.
+      // An unusable client. GOPACS stays down for this EAN, but this runs from start() too, so it
+      // must not take down the rest of the EMS service.
       LOG.log(Level.SEVERE, "Failed to deploy GOPACS for EAN: " + contractedEan, e);
       return;
     }
@@ -437,7 +452,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
             });
   }
 
-  private void startRedispatchHandler(String contractedEan, String realm, String assetId) {
+  private void startRedispatchHandler(
+      String contractedEan, String realm, String assetId, String apiKey) {
     if (contractedEan.isBlank()) {
       LOG.warning("Unable to start redispatch handler because EAN is blank");
       return;
@@ -448,7 +464,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     stopRedispatchHandler(contractedEan);
     GOPACSRedispatchHandler handler;
     try {
-      handler = gopacsRedispatchHandlerFactory.createHandler(contractedEan, realm, assetId);
+      handler = gopacsRedispatchHandlerFactory.createHandler(contractedEan, realm, assetId, apiKey);
     } catch (Exception e) {
       // Same reasoning as startGopacsHandler: an unusable client must not fail start().
       LOG.log(Level.SEVERE, "Failed to start redispatch handler for EAN: " + contractedEan, e);
@@ -504,18 +520,36 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
   /**
    * Brings the GOPACS handler for the asset in line with its saved state: one handler under the
-   * current EAN, none while the EAN is blank. A handler already deployed for this asset under that
-   * EAN is left alone, because redeploying drops its participant cache and every UFTP conversation
-   * waiting on a delayed response or FlexOffer.
+   * current EAN with the asset's own credentials, none while the EAN or a credential is blank. A
+   * handler already deployed for this asset under that EAN with those credentials is left alone,
+   * because redeploying drops its participant cache and every UFTP conversation waiting on a
+   * delayed response or FlexOffer.
    */
   private void reconcileGopacsHandler(EmsGOPACSAsset asset) {
     String contractedEan = asset.getContractedEan().orElse("");
+    GOPACSHandler.Credentials credentials = GOPACSHandler.Credentials.of(asset);
     GOPACSHandler current = gopacsHandlerMap.get(contractedEan);
-    if (current != null && asset.getId().equals(current.getAssetId())) {
+    if (current != null
+        && asset.getId().equals(current.getAssetId())
+        && current.getCredentials().equals(credentials)) {
       return;
     }
     stopGopacsHandlersForAsset(asset.getId());
-    startGopacsHandler(contractedEan, asset.getRealm(), asset.getId());
+    List<String> missing =
+        missingCredentials(
+            asset,
+            List.of(
+                EmsGOPACSAsset.CLIENT_ID,
+                EmsGOPACSAsset.CLIENT_SECRET,
+                EmsGOPACSAsset.PRIVATE_KEY));
+    if (!missing.isEmpty()) {
+      LOG.warning(
+          String.format(
+              "Unable to deploy GOPACS for EAN '%s'; asset '%s' has no %s",
+              contractedEan, asset.getId(), String.join(", ", missing)));
+      return;
+    }
+    startGopacsHandler(contractedEan, asset.getRealm(), asset.getId(), credentials);
   }
 
   /**
@@ -527,16 +561,48 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
   private void reconcileRedispatchHandler(EmsGOPACSAsset asset) {
     String contractedEan = asset.getContractedEan().orElse("");
     boolean enabled = asset.getRedispatchEnabled().orElse(false);
+    String apiKey = asset.getRedispatchApiKey().orElse(null);
     GOPACSRedispatchHandler current = gopacsRedispatchHandlerMap.get(contractedEan);
-    if (enabled && current != null && asset.getId().equals(current.getAssetId())) {
+    if (enabled
+        && current != null
+        && asset.getId().equals(current.getAssetId())
+        && current.getApiKey().equals(apiKey)) {
       return;
     }
     stopRedispatchHandlersForAsset(asset.getId());
-    if (enabled) {
-      startRedispatchHandler(contractedEan, asset.getRealm(), asset.getId());
+    if (!enabled) {
+      return;
+    }
+    // Without it there is no EAN effectivity, and so no way to tell which announcements concern us.
+    List<String> missing = missingCredentials(asset, List.of(EmsGOPACSAsset.REDISPATCH_API_KEY));
+    if (!missing.isEmpty()) {
+      LOG.warning(
+          String.format(
+              "redispatchEnabled is on but asset '%s' has no %s, not starting redispatch handler"
+                  + " for EAN '%s'",
+              asset.getId(), String.join(", ", missing), contractedEan));
+      return;
+    }
+    startRedispatchHandler(contractedEan, asset.getRealm(), asset.getId(), apiKey);
+  }
+
+  /**
+   * Brings the day-ahead handler for the asset in line with its saved state. A handler that already
+   * submits the same parent's forecast under the same portfolio and client key is left alone, so
+   * the persistence event and the attribute events of one save restart it at most once.
+   */
+  private void reconcileDistroEnergyHandler(EmsDistroEnergyAsset asset) {
+    synchronized (distroEnergyLifecycleLock) {
+      DistroEnergyHandler running = distroEnergyHandlerMap.get(asset.getId());
+      if (running != null && running.matches(asset)) {
+        return;
+      }
+      stopDistroEnergyHandler(asset.getId());
+      startDistroEnergyHandler(asset);
     }
   }
 
+  // Only called from reconcileDistroEnergyHandler, under its lock.
   private void startDistroEnergyHandler(EmsDistroEnergyAsset distroEnergyAsset) {
     String assetId = distroEnergyAsset.getId();
     String portfolio = distroEnergyAsset.getPortfolio().orElse("");
@@ -544,6 +610,16 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     if (portfolio.isBlank()) {
       LOG.warning(
           "Unable to deploy Distro Energy because portfolio is blank for asset: " + assetId);
+      return;
+    }
+
+    List<String> missing =
+        missingCredentials(distroEnergyAsset, List.of(EmsDistroEnergyAsset.CLIENT_KEY));
+    if (!missing.isEmpty()) {
+      LOG.warning(
+          String.format(
+              "Unable to deploy Distro Energy for portfolio '%s'; asset '%s' has no %s",
+              portfolio, assetId, String.join(", ", missing)));
       return;
     }
 
@@ -582,10 +658,11 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
               assetId,
               new AttributeRef(
                   energyOptimisationAssetId, EmsEnergyOptimisationAsset.POWER_NET.getName()),
-              portfolio);
+              portfolio,
+              distroEnergyAsset.getClientKey().orElseThrow());
     } catch (Exception e) {
-      // A missing client key, an invalid request interval or an unusable base URL must not take
-      // down the rest of the EMS service.
+      // An invalid request interval or an unusable base URL must not take down the rest of the EMS
+      // service.
       LOG.log(Level.SEVERE, "Failed to deploy Distro Energy for portfolio: " + portfolio, e);
       return;
     }
@@ -596,28 +673,58 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     LOG.fine("Deployed Distro Energy for portfolio: " + portfolio);
   }
 
+  /**
+   * Names of the credential attributes the asset leaves blank. Credentials live on the asset alone,
+   * so each realm brings its own, and a handler is not started while one is missing.
+   */
+  private static List<String> missingCredentials(
+      Asset<?> asset, List<AttributeDescriptor<String>> credentials) {
+    return credentials.stream()
+        .filter(
+            descriptor ->
+                asset.getAttributes().getValue(descriptor).filter(v -> !v.isBlank()).isEmpty())
+        .map(AttributeDescriptor::getName)
+        .toList();
+  }
+
   private void stopDistroEnergyHandler(String assetId) {
-    DistroEnergyHandler existing = distroEnergyHandlerMap.remove(assetId);
-    if (existing != null) {
-      existing.undeploy();
+    synchronized (distroEnergyLifecycleLock) {
+      DistroEnergyHandler existing = distroEnergyHandlerMap.remove(assetId);
+      if (existing != null) {
+        existing.undeploy();
+      }
     }
   }
 
   /**
    * Runs one Distro GOPACS order handler for the asset while {@code gopacsEnabled} is true and the
-   * asset has a {@code gopacsPortfolio}, and none otherwise. A running handler for the same
-   * portfolio is left alone: its tracked orders are restored from the asset on deploy, but a
-   * redeploy would still drop an in-flight poll. A portfolio change stops the handler like a
-   * disable, canceling the open orders placed under the old portfolio, and starts a new one.
+   * asset has a {@code gopacsPortfolio} and its own client credentials, and none otherwise. A
+   * running handler with the same portfolio and credentials is left alone: its tracked orders are
+   * restored from the asset on deploy, but a redeploy would still drop an in-flight poll.
+   *
+   * <p>A portfolio change stops the handler like a disable, canceling the open orders placed under
+   * the old portfolio, and starts a new one. So does clearing a credential, since nothing could
+   * track those orders afterwards. A credential change alone, such as a rotated secret, keeps the
+   * orders: the new handler restores them from the asset and polls them with the new client.
    */
   private void reconcileDistroGopacsHandler(EmsDistroEnergyAsset asset) {
     synchronized (distroGopacsLifecycleLock) {
       String assetId = asset.getId();
       boolean enabled = asset.getGopacsEnabled().orElse(false);
       String portfolio = asset.getGopacsPortfolio().filter(p -> !p.isBlank()).orElse(null);
+      DistroGopacsHandler.Credentials credentials = DistroGopacsHandler.Credentials.of(asset);
+      List<String> missing =
+          missingCredentials(
+              asset,
+              List.of(
+                  EmsDistroEnergyAsset.GOPACS_CLIENT_ID,
+                  EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET));
       DistroGopacsHandler running = distroGopacsHandlerMap.get(assetId);
+      boolean samePortfolio = running != null && running.getPortfolio().equals(portfolio);
       boolean upToDate =
-          running == null ? !enabled : enabled && running.getPortfolio().equals(portfolio);
+          running == null
+              ? !enabled
+              : enabled && samePortfolio && running.getCredentials().equals(credentials);
       if (upToDate) {
         LOG.fine(
             String.format(
@@ -626,13 +733,27 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         return;
       }
       if (running != null) {
-        LOG.info(
-            String.format(
-                "%s, stopping Distro GOPACS handler for asset: %s",
-                enabled ? "gopacsPortfolio changed" : "gopacsEnabled is off", assetId));
-        stopDistroGopacsHandler(assetId);
-        if (!enabled) {
-          return;
+        if (enabled && samePortfolio && missing.isEmpty()) {
+          LOG.info(
+              "Distro GOPACS credentials changed, restarting the handler and keeping its orders for"
+                  + " asset: "
+                  + assetId);
+          distroGopacsHandlerMap.remove(assetId);
+          running.undeploy(false);
+        } else {
+          LOG.info(
+              String.format(
+                  "%s, stopping Distro GOPACS handler for asset: %s",
+                  !enabled
+                      ? "gopacsEnabled is off"
+                      : samePortfolio
+                          ? "Distro GOPACS credentials cleared"
+                          : "gopacsPortfolio changed",
+                  assetId));
+          stopDistroGopacsHandler(assetId);
+          if (!enabled) {
+            return;
+          }
         }
       }
       if (portfolio == null) {
@@ -642,15 +763,22 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                 + assetId);
         return;
       }
+      if (!missing.isEmpty()) {
+        LOG.warning(
+            String.format(
+                "gopacsEnabled is on but asset %s has no %s, not starting Distro GOPACS handler",
+                assetId, String.join(", ", missing)));
+        return;
+      }
       LOG.info(
           String.format(
               "gopacsEnabled is on, starting Distro GOPACS handler for asset %s, portfolio %s",
               assetId, portfolio));
       DistroGopacsHandler handler;
       try {
-        handler = distroGopacsHandlerFactory.createHandler(assetId, portfolio);
+        handler = distroGopacsHandlerFactory.createHandler(assetId, portfolio, credentials);
       } catch (Exception e) {
-        // Missing credentials or an unusable URL must not take down the rest of the EMS service.
+        // An unusable URL must not take down the rest of the EMS service.
         LOG.log(Level.SEVERE, "Failed to deploy Distro GOPACS handler for asset: " + assetId, e);
         return;
       }
@@ -701,13 +829,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         reconcileDistroGopacsHandler(emsDistroEnergyAsset);
         // Also covers the Distro asset being created after, or moved next to, its GOPACS sibling.
         syncDistroGopacsInputsTo(emsDistroEnergyAsset);
-      }
-      if (persistenceEvent.getCause() == PersistenceEvent.Cause.CREATE) {
-        startDistroEnergyHandler(emsDistroEnergyAsset);
-      }
-      if (persistenceEvent.getCause() == PersistenceEvent.Cause.UPDATE) {
-        stopDistroEnergyHandler(assetId);
-        startDistroEnergyHandler(emsDistroEnergyAsset);
+        reconcileDistroEnergyHandler(emsDistroEnergyAsset);
       }
     }
   }
@@ -1059,8 +1181,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     // AssetStorageService raises from it, and a save that touches anything besides the attributes
     // republishes every attribute whether it changed or not. Both paths run the same reconcile, so
     // whichever arrives second finds the handler already in its target state and leaves it alone.
-    if (attributeName.equals(EmsGOPACSAsset.CONTRACTED_EAN.getName())
-        || attributeName.equals(EmsGOPACSAsset.REDISPATCH_ENABLED.getName())) {
+    if (GOPACS_LIFECYCLE_ATTRIBUTES.contains(attributeName)) {
       reconcileGopacsAsset(gopacsAsset);
     }
 
@@ -1115,25 +1236,19 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
     String attributeName = attributeEvent.getName();
 
-    if (attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())) {
-      attributeEvent
-          .getOldValue(String.class)
-          .ifPresent(
-              oldPortfolio -> {
-                stopDistroEnergyHandler(assetId);
-              });
-      attributeEvent
-          .getValue(String.class)
-          .ifPresent(
-              portfolio -> {
-                startDistroEnergyHandler(emsDistroEnergyAsset);
-              });
+    // Restarted rather than updated in place: the handler holds both for its lifetime, and the
+    // start validates them again.
+    if (attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())
+        || attributeName.equals(EmsDistroEnergyAsset.CLIENT_KEY.getName())) {
+      reconcileDistroEnergyHandler(emsDistroEnergyAsset);
     }
 
-    // The GOPACS order handler only runs under a gopacsPortfolio, so writing it has to start,
-    // restart or stop the handler just like toggling gopacsEnabled does.
+    // The GOPACS order handler only runs under a gopacsPortfolio and its own credentials, so a
+    // write to any of them has to start, restart or stop the handler like toggling gopacsEnabled.
     if (attributeName.equals(EmsDistroEnergyAsset.GOPACS_ENABLED.getName())
-        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())) {
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_ID.getName())
+        || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET.getName())) {
       reconcileDistroGopacsHandler(emsDistroEnergyAsset);
     } else if (DistroGopacsHandler.INPUTS.contains(attributeName)) {
       DistroGopacsHandler handler = distroGopacsHandlerMap.get(assetId);
@@ -1144,7 +1259,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         LOG.warning(
             String.format(
                 "Ignoring %s for asset %s: no Distro GOPACS handler is running. Check that"
-                    + " gopacsEnabled is on and that the handler deployed (DISTRO_GOPACS_* config)",
+                    + " gopacsEnabled is on and that gopacsPortfolio, gopacsClientId and"
+                    + " gopacsClientSecret are set",
                 attributeName, assetId));
       }
     }

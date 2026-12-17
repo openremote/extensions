@@ -60,7 +60,6 @@ public class GOPACSRedispatchHandler {
 
   private static final Logger LOG = SyslogCategory.getLogger(API, GOPACSRedispatchHandler.class);
 
-  public static final String GOPACS_REDISPATCH_API_KEY = "GOPACS_REDISPATCH_API_KEY";
   public static final String GOPACS_REDISPATCH_URL = "GOPACS_REDISPATCH_URL";
   public static final String DEFAULT_GOPACS_REDISPATCH_URL = "https://idcons.gopacs-services.eu";
   public static final String GOPACS_REDISPATCH_POLL_INTERVAL_MINUTES =
@@ -153,16 +152,20 @@ public class GOPACSRedispatchHandler {
     }
 
     public GOPACSRedispatchHandler createHandler(
-        String contractedEan, String realm, String assetId) {
-      return new GOPACSRedispatchHandler(contractedEan, realm, assetId, container);
+        String contractedEan, String realm, String assetId, String apiKey) {
+      return new GOPACSRedispatchHandler(contractedEan, realm, assetId, apiKey, container);
     }
   }
 
+  /**
+   * @param apiKey the asset's own API key, see {@link EmsGOPACSAsset#REDISPATCH_API_KEY}.
+   */
   protected GOPACSRedispatchHandler(
-      String contractedEAN, String realm, String assetId, Container container) {
+      String contractedEAN, String realm, String assetId, String apiKey, Container container) {
     this.contractedEAN = contractedEAN;
     this.realm = realm;
     this.assetId = assetId;
+    this.apiKey = apiKey;
 
     this.assetProcessingService = container.getService(AssetProcessingService.class);
     this.assetStorageService = container.getService(AssetStorageService.class);
@@ -171,7 +174,6 @@ public class GOPACSRedispatchHandler {
     this.scheduledExecutorService = container.getScheduledExecutor();
     this.timerService = container.getService(TimerService.class);
 
-    this.apiKey = container.getConfig().get(GOPACS_REDISPATCH_API_KEY);
     // GOPACS recommends to poll 5 or more minutes apart
     String pollIntervalConfig =
         container
@@ -229,14 +231,12 @@ public class GOPACSRedispatchHandler {
     return assetId;
   }
 
+  /** The API key this poller resolves EAN effectivity with. */
+  public String getApiKey() {
+    return apiKey;
+  }
+
   public void startPolling() {
-    if (apiKey == null || apiKey.isBlank()) {
-      LOG.severe(
-          "GOPACS_REDISPATCH_API_KEY not configured; redispatch polling will not start for EAN: "
-              + contractedEAN
-              + " (the API key is required to resolve EAN effectivity per announcement)");
-      return;
-    }
     if (pollingFuture != null && !pollingFuture.isCancelled()) {
       LOG.warning("Polling already active for EAN: " + contractedEAN);
       return;

@@ -247,7 +247,7 @@ class GOPACSHandlerTest extends Specification {
     def bareEan = CONTRACTED_EAN.substring(GOPACSHandler.EAN_PREFIX.length())
     def bareHandler = newHandler(bareEan)
     def sender = new UftpParticipant(DSO_DOMAIN, USEFRoleType.DSO)
-    def signed = bareHandler.cryptoService.signMessage(flexRequestXml(CONTRACTED_EAN), sender, bareHandler.privateKey)
+    def signed = bareHandler.cryptoService.signMessage(flexRequestXml(CONTRACTED_EAN), sender, bareHandler.credentials.privateKey())
 
     when: "the signed FlexRequest is processed"
     bareHandler.processRawMessage(GOPACSHandler.serializer.toXml(signed))
@@ -388,7 +388,7 @@ ${isps}
   // Signs the payload XML as the DSO and feeds the transport XML through the real entry point.
   private void signAndProcess(String payloadXml) {
     def sender = new UftpParticipant(DSO_DOMAIN, USEFRoleType.DSO)
-    SignedMessage signed = handler.cryptoService.signMessage(payloadXml, sender, handler.privateKey)
+    SignedMessage signed = handler.cryptoService.signMessage(payloadXml, sender, handler.credentials.privateKey())
     handler.processRawMessage(GOPACSHandler.serializer.toXml(signed))
   }
 
