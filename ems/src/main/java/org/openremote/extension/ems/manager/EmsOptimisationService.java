@@ -1243,9 +1243,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       reconcileDistroEnergyHandler(emsDistroEnergyAsset);
     }
 
-    // The GOPACS order handler only runs under a gopacsPortfolio and its own credentials, so
-    // writing
-    // either has to start, restart or stop the handler just like toggling gopacsEnabled does.
+    // The GOPACS order handler only runs under a gopacsPortfolio and its own credentials, so a
+    // write to any of them has to start, restart or stop the handler like toggling gopacsEnabled.
     if (attributeName.equals(EmsDistroEnergyAsset.GOPACS_ENABLED.getName())
         || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())
         || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_ID.getName())
@@ -1260,7 +1259,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         LOG.warning(
             String.format(
                 "Ignoring %s for asset %s: no Distro GOPACS handler is running. Check that"
-                    + " gopacsEnabled is on and that the handler deployed (DISTRO_GOPACS_* config)",
+                    + " gopacsEnabled is on and that gopacsPortfolio, gopacsClientId and"
+                    + " gopacsClientSecret are set",
                 attributeName, assetId));
       }
     }
