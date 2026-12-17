@@ -119,8 +119,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
   private final Object gopacsLifecycleLock = new Object();
 
   // Keyed by asset id rather than portfolio: unlike GOPACS there is no external routing key, and
-  // the asset id stays stable when the portfolio is edited.
+  // the asset id stays stable when the portfolio is edited. Only touched under the lock, which a
+  // save needs for the same reason as gopacsLifecycleLock.
   private final Map<String, DistroEnergyHandler> distroEnergyHandlerMap = new HashMap<>();
+  private final Object distroEnergyLifecycleLock = new Object();
   // Keyed by asset id. Reconciled from the persistence route and the attribute event subscription,
   // so the check-then-start runs under a lock for the same reason as gopacsLifecycleLock.
   private final Map<String, DistroGopacsHandler> distroGopacsHandlerMap = new ConcurrentHashMap<>();
@@ -188,8 +190,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       gopacsRedispatchHandlerMap.forEach((ean, handler) -> handler.stopPolling());
       gopacsRedispatchHandlerMap.clear();
     }
-    distroEnergyHandlerMap.forEach((assetId, handler) -> handler.undeploy());
-    distroEnergyHandlerMap.clear();
+    synchronized (distroEnergyLifecycleLock) {
+      distroEnergyHandlerMap.forEach((assetId, handler) -> handler.undeploy());
+      distroEnergyHandlerMap.clear();
+    }
     synchronized (distroGopacsLifecycleLock) {
       // Open orders stay at Distro: the next start restores and keeps tracking them.
       distroGopacsHandlerMap.forEach((assetId, handler) -> handler.undeploy(false));
@@ -259,7 +263,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                 .attributeName(EmsDistroEnergyAsset.PORTFOLIO.getName()))
         .stream()
         .map(asset -> (EmsDistroEnergyAsset) asset)
-        .forEach(this::startDistroEnergyHandler);
+        .forEach(this::reconcileDistroEnergyHandler);
 
     // Start Distro GOPACS order handler for every Distro Energy asset that has it enabled
     services
@@ -582,6 +586,23 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     startRedispatchHandler(contractedEan, asset.getRealm(), asset.getId(), apiKey);
   }
 
+  /**
+   * Brings the day-ahead handler for the asset in line with its saved state. A handler that already
+   * submits the same parent's forecast under the same portfolio and client key is left alone, so
+   * the persistence event and the attribute events of one save restart it at most once.
+   */
+  private void reconcileDistroEnergyHandler(EmsDistroEnergyAsset asset) {
+    synchronized (distroEnergyLifecycleLock) {
+      DistroEnergyHandler running = distroEnergyHandlerMap.get(asset.getId());
+      if (running != null && running.matches(asset)) {
+        return;
+      }
+      stopDistroEnergyHandler(asset.getId());
+      startDistroEnergyHandler(asset);
+    }
+  }
+
+  // Only called from reconcileDistroEnergyHandler, under its lock.
   private void startDistroEnergyHandler(EmsDistroEnergyAsset distroEnergyAsset) {
     String assetId = distroEnergyAsset.getId();
     String portfolio = distroEnergyAsset.getPortfolio().orElse("");
@@ -667,9 +688,11 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
   }
 
   private void stopDistroEnergyHandler(String assetId) {
-    DistroEnergyHandler existing = distroEnergyHandlerMap.remove(assetId);
-    if (existing != null) {
-      existing.undeploy();
+    synchronized (distroEnergyLifecycleLock) {
+      DistroEnergyHandler existing = distroEnergyHandlerMap.remove(assetId);
+      if (existing != null) {
+        existing.undeploy();
+      }
     }
   }
 
@@ -806,13 +829,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         reconcileDistroGopacsHandler(emsDistroEnergyAsset);
         // Also covers the Distro asset being created after, or moved next to, its GOPACS sibling.
         syncDistroGopacsInputsTo(emsDistroEnergyAsset);
-      }
-      if (persistenceEvent.getCause() == PersistenceEvent.Cause.CREATE) {
-        startDistroEnergyHandler(emsDistroEnergyAsset);
-      }
-      if (persistenceEvent.getCause() == PersistenceEvent.Cause.UPDATE) {
-        stopDistroEnergyHandler(assetId);
-        startDistroEnergyHandler(emsDistroEnergyAsset);
+        reconcileDistroEnergyHandler(emsDistroEnergyAsset);
       }
     }
   }
@@ -1223,8 +1240,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     // start validates them again.
     if (attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())
         || attributeName.equals(EmsDistroEnergyAsset.CLIENT_KEY.getName())) {
-      stopDistroEnergyHandler(assetId);
-      startDistroEnergyHandler(emsDistroEnergyAsset);
+      reconcileDistroEnergyHandler(emsDistroEnergyAsset);
     }
 
     // The GOPACS order handler only runs under a gopacsPortfolio and its own credentials, so

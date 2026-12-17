@@ -219,6 +219,51 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     createdHandlers[1].deployCount == 1
   }
 
+  def "UPDATE that leaves the portfolio, client key and parent alone keeps the handler"() {
+    given:
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset()))
+
+    then:
+    createdHandlers.size() == 1
+    createdHandlers[0].undeployCount == 0
+  }
+
+  def "UPDATE that moves the asset to another parent restarts the handler on that parent's forecast"() {
+    given:
+    assetStorageService.find("optimisationAsset2", false, EmsEnergyOptimisationAsset.class) >>
+            new EmsEnergyOptimisationAsset("parent2")
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+
+    when:
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset().setParentId("optimisationAsset2")))
+
+    then:
+    createdHandlers[0].undeployCount == 1
+    createdHandlers.size() == 2
+    createdHandlers[1].powerNetAttributeRef.id == "optimisationAsset2"
+  }
+
+  def "a save that changes the client key ends with one handler through the attribute event it raises"() {
+    given:
+    def saved = distroAsset("portfolio-a", "key-b")
+    assetStorageService.find(ASSET_ID) >> saved
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+
+    when: "the save arrives as a persistence event and as an attribute event"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, saved))
+    service.processAttributeEventEmsDistroEnergyAsset(
+            new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, "key-b"))
+
+    then: "the handler restarts once, with the new key"
+    createdHandlers[0].undeployCount == 1
+    createdHandlers.size() == 2
+    createdHandlers[1].clientKey == "key-b"
+    createdHandlers[1].undeployCount == 0
+  }
+
   def "config the handler rejects is caught by the service rather than failing it: #label"() {
     given:
     handlerConfig[key] = value

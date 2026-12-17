@@ -548,6 +548,16 @@ public class DistroEnergyHandler {
     return Math.max(0L, nextHalfHour.toEpochMilli() - timerService.getCurrentTimeMillis());
   }
 
+  /**
+   * Whether this handler submits the forecast of the asset's parent under the asset's portfolio
+   * with its client key, so a save that changes none of them needs no restart.
+   */
+  public boolean matches(EmsDistroEnergyAsset asset) {
+    return powerNetAttributeRef.getId().equals(asset.getParentId())
+        && portfolio.equals(asset.getPortfolio().orElse(null))
+        && clientKey.equals(asset.getClientKey().orElse(null));
+  }
+
   public void undeploy() {
     if (nextRequestFuture != null) {
       LOG.fine("Canceling scheduled day-ahead submissions for portfolio " + portfolio);
