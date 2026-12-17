@@ -8,7 +8,7 @@ FROM asset a WHERE a.type = 'EmsGOPACSAsset' AND a.attributes -> 'clientId' IS N
 SELECT a.id, ADD_ATTRIBUTE(a, 'clientSecret', 'text', null, now(), jsonb_build_object('secret', true))
 FROM asset a WHERE a.type = 'EmsGOPACSAsset' AND a.attributes -> 'clientSecret' IS NULL;
 
-SELECT a.id, ADD_ATTRIBUTE(a, 'privateKey', 'text', null, now(), jsonb_build_object('secret', true, 'multiline', true))
+SELECT a.id, ADD_ATTRIBUTE(a, 'privateKey', 'text', null, now(), jsonb_build_object('secret', true))
 FROM asset a WHERE a.type = 'EmsGOPACSAsset' AND a.attributes -> 'privateKey' IS NULL;
 
 SELECT a.id, ADD_ATTRIBUTE(a, 'redispatchApiKey', 'text', null, now(), jsonb_build_object('secret', true))

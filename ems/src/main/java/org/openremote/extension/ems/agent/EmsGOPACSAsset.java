@@ -50,13 +50,11 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
 
   /**
    * Ed25519 private key that signs outgoing UFTP messages, as the key itself rather than a path.
+   * Not multiline: the Base64 key is one line, and a multiline value would not get a password
+   * field.
    */
   public static final AttributeDescriptor<String> PRIVATE_KEY =
-      new AttributeDescriptor<>(
-          "privateKey",
-          ValueType.TEXT,
-          new MetaItem<>(MetaItemType.SECRET),
-          new MetaItem<>(MetaItemType.MULTILINE));
+      new AttributeDescriptor<>("privateKey", ValueType.TEXT, new MetaItem<>(MetaItemType.SECRET));
 
   public static final AttributeDescriptor<Double> CURRENT_POWER_FLEX_REQUEST =
       new AttributeDescriptor<>(
