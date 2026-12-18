@@ -714,9 +714,13 @@ class HawkbitFirmwareServiceTest extends Specification implements ManagerContain
     then:
     1 * service.targets.get(CONTROLLER_ID) >> Response.status(Response.Status.NOT_FOUND).build()
     1 * service.targets.create({ TargetCreateRequest[] t -> t[0].securityToken() == null }) >>
-            Response.ok(new Target[]{target("generated")}).build()
-    1 * service.targets.updateMetadata(CONTROLLER_ID, "managedBy", { it.value() == "openremote" }) >>
-            Response.ok().build()
+    Response.ok(new Target[]{
+      target("generated")
+    }).build()
+    1 * service.targets.updateMetadata(CONTROLLER_ID, "managedBy", {
+      it.value() == "openremote"
+    }) >>
+    Response.ok().build()
     0 * service.targets.delete(_)
     result.securityToken() == "generated"
   }
@@ -761,8 +765,9 @@ class HawkbitFirmwareServiceTest extends Specification implements ManagerContain
 
     then:
     2 * service.targets.get(CONTROLLER_ID) >>> [
-            Response.status(Response.Status.NOT_FOUND).build(),
-            Response.ok(target("other")).build()]
+      Response.status(Response.Status.NOT_FOUND).build(),
+      Response.ok(target("other")).build()
+    ]
     1 * service.targets.create(_) >> Response.status(Response.Status.CONFLICT).build()
     1 * service.targets.getMetadata(CONTROLLER_ID, "managedBy") >>
             Response.status(Response.Status.NOT_FOUND).build()
@@ -786,10 +791,14 @@ class HawkbitFirmwareServiceTest extends Specification implements ManagerContain
     targets.create(_) >> {
       creates.incrementAndGet()
       stored.compareAndSet(null, target("token-" + counter.incrementAndGet())) ?
-              Response.ok(new Target[]{stored.get()}).build() :
+              Response.ok(new Target[]{
+                stored.get()
+              }).build() :
               Response.status(Response.Status.CONFLICT).build()
     }
-    targets.updateMetadata(CONTROLLER_ID, "managedBy", _) >> { owned.set(true); Response.ok().build() }
+    targets.updateMetadata(CONTROLLER_ID, "managedBy", _) >> {
+      owned.set(true); Response.ok().build()
+    }
     targets.getMetadata(CONTROLLER_ID, "managedBy") >> {
       owned.get() ? ownedMarker() : Response.status(Response.Status.NOT_FOUND).build()
     }
@@ -801,7 +810,11 @@ class HawkbitFirmwareServiceTest extends Specification implements ManagerContain
     when: "several callers ensure the target at the same time"
     def pool = java.util.concurrent.Executors.newFixedThreadPool(4)
     def start = new java.util.concurrent.CountDownLatch(1)
-    def futures = (1..4).collect { pool.submit({ start.await(); service.ensureTarget(asset) } as java.util.concurrent.Callable) }
+    def futures = (1..4).collect {
+      pool.submit({
+        start.await(); service.ensureTarget(asset)
+      } as java.util.concurrent.Callable)
+    }
     start.countDown()
     def results = futures.collect { it.get() }
     pool.shutdown()
