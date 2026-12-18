@@ -672,4 +672,142 @@ class HawkbitFirmwareServiceTest extends Specification implements ManagerContain
     then: "deleteMetadata is called"
     1 * service.targets.deleteMetadata(CONTROLLER_ID, "temp")
   }
+
+  private static Target target(String token) {
+    new Target(CONTROLLER_ID, null, null, token, null, null, null, null, null, null, null, null, null)
+  }
+
+  private static Response ownedMarker() {
+    Response.ok(new TargetMetadata("managedBy", "openremote")).build()
+  }
+
+  def "ensureTarget returns an existing owned target without creating it"() {
+    given:
+    def service = new HawkbitFirmwareService()
+    service.targets = Mock(HawkbitTargetsClient)
+    def asset = Mock(Asset)
+    asset.getId() >> CONTROLLER_ID
+
+    when:
+    def result = service.ensureTarget(asset)
+
+    then:
+    1 * service.targets.get(CONTROLLER_ID) >> Response.ok(target("token")).build()
+    1 * service.targets.getMetadata(CONTROLLER_ID, "managedBy") >> ownedMarker()
+    0 * service.targets.create(_)
+    0 * service.targets.updateMetadata(_, _, _)
+    result.securityToken() == "token"
+  }
+
+  def "ensureTarget creates and marks a missing target and returns its generated token"() {
+    given:
+    def service = new HawkbitFirmwareService()
+    service.hawkbitRealm = "test-realm"
+    service.targets = Mock(HawkbitTargetsClient)
+    def asset = Mock(Asset)
+    asset.getId() >> CONTROLLER_ID
+    asset.getRealm() >> "test-realm"
+
+    when:
+    def result = service.ensureTarget(asset)
+
+    then:
+    1 * service.targets.get(CONTROLLER_ID) >> Response.status(Response.Status.NOT_FOUND).build()
+    1 * service.targets.create({ TargetCreateRequest[] t -> t[0].securityToken() == null }) >>
+            Response.ok(new Target[]{target("generated")}).build()
+    1 * service.targets.updateMetadata(CONTROLLER_ID, "managedBy", { it.value() == "openremote" }) >>
+            Response.ok().build()
+    0 * service.targets.delete(_)
+    result.securityToken() == "generated"
+  }
+
+  def "ensureTarget returns the target when it was created elsewhere after the lookup"() {
+    given:
+    def service = new HawkbitFirmwareService()
+    service.hawkbitRealm = "test-realm"
+    service.targets = Mock(HawkbitTargetsClient)
+    def asset = Mock(Asset)
+    asset.getId() >> CONTROLLER_ID
+    asset.getRealm() >> "test-realm"
+
+    when:
+    def result = service.ensureTarget(asset)
+
+    then: "the lookup misses it"
+    1 * service.targets.get(CONTROLLER_ID) >> Response.status(Response.Status.NOT_FOUND).build()
+
+    then: "creating conflicts with the target created in the meantime"
+    1 * service.targets.create(_) >> Response.status(Response.Status.CONFLICT).build()
+
+    then: "the target is looked up again and its ownership checked"
+    1 * service.targets.get(CONTROLLER_ID) >> Response.ok(target("other")).build()
+    1 * service.targets.getMetadata(CONTROLLER_ID, "managedBy") >> ownedMarker()
+    0 * service.targets.updateMetadata(_, _, _)
+    0 * service.targets.delete(_)
+    result.securityToken() == "other"
+  }
+
+  def "ensureTarget does not claim a target created elsewhere by someone other than OpenRemote"() {
+    given:
+    def service = new HawkbitFirmwareService()
+    service.hawkbitRealm = "test-realm"
+    service.targets = Mock(HawkbitTargetsClient)
+    def asset = Mock(Asset)
+    asset.getId() >> CONTROLLER_ID
+    asset.getRealm() >> "test-realm"
+
+    when:
+    def result = service.ensureTarget(asset)
+
+    then:
+    2 * service.targets.get(CONTROLLER_ID) >>> [
+            Response.status(Response.Status.NOT_FOUND).build(),
+            Response.ok(target("other")).build()]
+    1 * service.targets.create(_) >> Response.status(Response.Status.CONFLICT).build()
+    1 * service.targets.getMetadata(CONTROLLER_ID, "managedBy") >>
+            Response.status(Response.Status.NOT_FOUND).build()
+    0 * service.targets.updateMetadata(_, _, _)
+    result == null
+  }
+
+  def "ensureTarget creates a target only once when called concurrently"() {
+    given: "a fake hawkBit that conflicts on a second create, with a slow lookup"
+    def service = new HawkbitFirmwareService()
+    service.hawkbitRealm = "test-realm"
+    def stored = new java.util.concurrent.atomic.AtomicReference<Target>()
+    def owned = new java.util.concurrent.atomic.AtomicBoolean()
+    def creates = new java.util.concurrent.atomic.AtomicInteger()
+    def counter = new java.util.concurrent.atomic.AtomicInteger()
+    def targets = Stub(HawkbitTargetsClient)
+    targets.get(CONTROLLER_ID) >> {
+      Thread.sleep(50)
+      stored.get() == null ? Response.status(Response.Status.NOT_FOUND).build() : Response.ok(stored.get()).build()
+    }
+    targets.create(_) >> {
+      creates.incrementAndGet()
+      stored.compareAndSet(null, target("token-" + counter.incrementAndGet())) ?
+              Response.ok(new Target[]{stored.get()}).build() :
+              Response.status(Response.Status.CONFLICT).build()
+    }
+    targets.updateMetadata(CONTROLLER_ID, "managedBy", _) >> { owned.set(true); Response.ok().build() }
+    targets.getMetadata(CONTROLLER_ID, "managedBy") >> {
+      owned.get() ? ownedMarker() : Response.status(Response.Status.NOT_FOUND).build()
+    }
+    service.targets = targets
+    def asset = Mock(Asset)
+    asset.getId() >> CONTROLLER_ID
+    asset.getRealm() >> "test-realm"
+
+    when: "several callers ensure the target at the same time"
+    def pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+    def start = new java.util.concurrent.CountDownLatch(1)
+    def futures = (1..4).collect { pool.submit({ start.await(); service.ensureTarget(asset) } as java.util.concurrent.Callable) }
+    start.countDown()
+    def results = futures.collect { it.get() }
+    pool.shutdown()
+
+    then: "the target is created once and every caller gets it with its token"
+    creates.get() == 1
+    results.every { it != null && it.securityToken() == "token-1" }
+  }
 }
