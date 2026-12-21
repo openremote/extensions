@@ -136,6 +136,14 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
       new AttributeDescriptor<>(
           "redispatchEanEffectivity", ValueType.TEXT, new MetaItem<>(MetaItemType.READ_ONLY));
 
+  /** The contracted EAN's effectivity category per time span, one line each. */
+  public static final AttributeDescriptor<String> REDISPATCH_EAN_EFFECTIVITY_PERIODS =
+      new AttributeDescriptor<>(
+          "redispatchEanEffectivityPeriods",
+          ValueType.TEXT,
+          new MetaItem<>(MetaItemType.MULTILINE),
+          new MetaItem<>(MetaItemType.READ_ONLY));
+
   public static final AttributeDescriptor<String> REDISPATCH_REQUEST_AREA_BUY =
       new AttributeDescriptor<>(
           "redispatchRequestAreaBuy", ValueType.TEXT, new MetaItem<>(MetaItemType.READ_ONLY));

@@ -28,6 +28,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.ws.rs.core.Response;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -71,13 +74,35 @@ public class GOPACSRedispatchHandler {
   public static final String BID_STATUS_PENDING_CONFIRMATION = "PENDING_CONFIRMATION";
   public static final String BID_STATUS_CONFIRMED = "CONFIRMED";
 
+  /** Effectivity category of EANs whose orders help solve the congestion on neither side. */
+  public static final String EAN_EFFECTIVITY_NONE = "BUY_NONE_SELL_NONE";
+
+  /**
+   * The effectivity categories GOPACS documents for the eansolvingeffectivity endpoint, apart from
+   * {@link #EAN_EFFECTIVITY_NONE}. An order on an EAN in one of these helps on at least one side.
+   */
+  public static final Set<String> EFFECTIVE_CATEGORIES =
+      Set.of(
+          "BUY_MAXIMUM_SELL_NONE",
+          "BUY_VERY_HIGH_SELL_VERY_LOW",
+          "BUY_HIGH_SELL_LOW",
+          "BUY_MODERATE_SELL_MODERATE",
+          "BUY_LOW_SELL_HIGH",
+          "BUY_VERY_LOW_SELL_VERY_HIGH",
+          "BUY_NONE_SELL_MAXIMUM");
+
+  // GOPACS only covers the Dutch grid, so span times are shown in Dutch time whatever zone the
+  // server runs in, matching how the UI shows the timestamp attributes next to them.
+  static final DateTimeFormatter PERIOD_FORMATTER =
+      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.of("Europe/Amsterdam"));
+
   /** Outcome of the EAN effectivity check for one announcement. */
   protected sealed interface Effectivity {
     /** The contracted EAN is in {@code category}. */
     record Listed(String category, List<EanSolvingEffectivityDto> effectivities)
         implements Effectivity {}
 
-    /** GOPACS answered, and the contracted EAN is in none of the categories. */
+    /** GOPACS answered, and the contracted EAN is in none of the {@link #EFFECTIVE_CATEGORIES}. */
     record NotListed() implements Effectivity {}
 
     /** The check failed, so whether the contracted EAN is listed is unknown. */
@@ -384,7 +409,7 @@ public class GOPACSRedispatchHandler {
     }
 
     // Update asset attributes with announcement info
-    updateAnnouncementAttributes(selected, effectivityCategory);
+    updateAnnouncementAttributes(selected, selectedEffectivity);
 
     // Record history for new announcements
     if (isNew) {
@@ -447,23 +472,7 @@ public class GOPACSRedispatchHandler {
       if (response.getStatus() == 200) {
         String body = response.readEntity(String.class);
         LOG.fine("Fetched EAN solving effectivity: " + body);
-        List<EanSolvingEffectivityDto> effectivities =
-            objectMapper.readValue(body, new TypeReference<>() {});
-
-        for (EanSolvingEffectivityDto effectivity : effectivities) {
-          if (effectivity.getEansByCategory() != null) {
-            LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
-            for (Map.Entry<String, Set<String>> entry :
-                effectivity.getEansByCategory().entrySet()) {
-              if (entry.getValue() != null && entry.getValue().contains(contractedEAN)) {
-                LOG.fine("EAN " + contractedEAN + " found in category '" + entry.getKey() + "'");
-                return new Effectivity.Listed(entry.getKey(), effectivities);
-              }
-            }
-          }
-        }
-        LOG.fine("EAN " + contractedEAN + " not found in any effectivity category");
-        return new Effectivity.NotListed();
+        return effectivityOf(contractedEAN, objectMapper.readValue(body, new TypeReference<>() {}));
       }
       LOG.warning(
           "Failed to fetch EAN effectivity for announcement "
@@ -474,6 +483,103 @@ public class GOPACSRedispatchHandler {
       LOG.log(Level.SEVERE, "Error checking EAN effectivity for announcement " + announcementId, e);
     }
     return new Effectivity.Unavailable();
+  }
+
+  /**
+   * Finds the first of the {@link #EFFECTIVE_CATEGORIES} GOPACS lists {@code ean} under, in time
+   * order. Any other category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order
+   * on the EAN would not help on either side, and an unknown category because what it means is
+   * unknown.
+   */
+  static Effectivity effectivityOf(String ean, List<EanSolvingEffectivityDto> effectivities) {
+    for (EanSolvingEffectivityDto effectivity : sortedByStart(effectivities)) {
+      if (effectivity.getEansByCategory() == null) {
+        continue;
+      }
+      LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
+      for (Map.Entry<String, Set<String>> entry : effectivity.getEansByCategory().entrySet()) {
+        if (entry.getValue() == null || !entry.getValue().contains(ean)) {
+          continue;
+        }
+        if (EFFECTIVE_CATEGORIES.contains(entry.getKey())) {
+          LOG.fine("EAN " + ean + " found in category '" + entry.getKey() + "'");
+          return new Effectivity.Listed(entry.getKey(), effectivities);
+        }
+        if (!EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
+          LOG.warning(
+              "EAN "
+                  + ean
+                  + " found in unknown GOPACS effectivity category '"
+                  + entry.getKey()
+                  + "'");
+        }
+      }
+    }
+    LOG.fine("EAN " + ean + " not found in any effective category");
+    return new Effectivity.NotListed();
+  }
+
+  /** The category the span lists {@code ean} under, or null when it does not list the EAN. */
+  private static String categoryOf(String ean, EanSolvingEffectivityDto span) {
+    if (span.getEansByCategory() == null) {
+      return null;
+    }
+    return span.getEansByCategory().entrySet().stream()
+        .filter(entry -> entry.getValue() != null && entry.getValue().contains(ean))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElse(null);
+  }
+
+  /** The spans in time order; spans without times come first. */
+  private static List<EanSolvingEffectivityDto> sortedByStart(
+      List<EanSolvingEffectivityDto> effectivities) {
+    return effectivities.stream()
+        .sorted(
+            Comparator.comparing(
+                GOPACSRedispatchHandler::startOf, Comparator.nullsFirst(Comparator.naturalOrder())))
+        .toList();
+  }
+
+  /** The span's times, or null when GOPACS left the start or end out. */
+  private static TimeSpanDto timesOf(EanSolvingEffectivityDto span) {
+    TimeSpanDto during = span.getDuring();
+    return during == null || during.getStartTime() == null || during.getEndTime() == null
+        ? null
+        : during;
+  }
+
+  private static Long startOf(EanSolvingEffectivityDto span) {
+    TimeSpanDto during = timesOf(span);
+    return during == null ? null : during.getStartTime();
+  }
+
+  /**
+   * One line per time span GOPACS returned, in time order, with the category {@code ean} is in
+   * during that span, for example {@code 2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH}.
+   * Spans that do not list the EAN are left out, and so are the times of a span that has none.
+   *
+   * @return the lines, or null when no span lists the EAN.
+   */
+  static String describePeriods(String ean, List<EanSolvingEffectivityDto> effectivities) {
+    StringJoiner lines = new StringJoiner("\n");
+    for (EanSolvingEffectivityDto span : sortedByStart(effectivities)) {
+      String category = categoryOf(ean, span);
+      if (category != null) {
+        lines.add(describeTimes(timesOf(span)) + category);
+      }
+    }
+    return lines.length() == 0 ? null : lines.toString();
+  }
+
+  private static String describeTimes(TimeSpanDto during) {
+    if (during == null) {
+      return "";
+    }
+    return PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getStartTime()))
+        + " - "
+        + PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getEndTime()))
+        + ": ";
   }
 
   /**
@@ -500,12 +606,12 @@ public class GOPACSRedispatchHandler {
   }
 
   protected void updateAnnouncementAttributes(
-      AnnouncementDto announcement, String effectivityCategory) {
+      AnnouncementDto announcement, Effectivity.Listed effectivity) {
     LOG.fine(
         "Updating announcement attributes for announcement "
             + announcement.getId()
             + ", effectivity="
-            + effectivityCategory);
+            + effectivity.category());
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.getName(), announcement.getId());
     sendAttributeEvent(
         EmsGOPACSAsset.REDISPATCH_COMPLIANCE_TYPE.getName(), announcement.getComplianceType());
@@ -538,7 +644,10 @@ public class GOPACSRedispatchHandler {
       sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_VALIDITY_END.getName(), null);
     }
 
-    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), effectivityCategory);
+    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), effectivity.category());
+    sendAttributeEvent(
+        EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY_PERIODS.getName(),
+        describePeriods(contractedEAN, effectivity.effectivities()));
   }
 
   protected void clearAnnouncementAttributes() {
@@ -565,6 +674,7 @@ public class GOPACSRedispatchHandler {
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_END_TIME.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_VALIDITY_END.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), null);
+    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY_PERIODS.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_BUY.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_SELL.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_STATUS.getName(), BID_STATUS_NONE);

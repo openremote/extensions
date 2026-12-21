@@ -21,6 +21,7 @@ package org.openremote.extension.ems.manager.gopacs
 import org.openremote.container.timer.TimerService
 import org.openremote.extension.ems.agent.EmsGOPACSAsset
 import org.openremote.extension.ems.manager.gopacs.dto.AnnouncementDto
+import org.openremote.extension.ems.manager.gopacs.dto.EanSolvingEffectivityDto
 import org.openremote.extension.ems.manager.gopacs.dto.TimeSpanDto
 import org.openremote.manager.asset.AssetProcessingService
 import org.openremote.manager.asset.AssetStorageService
@@ -32,6 +33,7 @@ import spock.lang.Specification
 
 import jakarta.ws.rs.core.Response
 
+import java.time.Instant
 import java.util.concurrent.ScheduledExecutorService
 
 /**
@@ -184,6 +186,68 @@ class GOPACSRedispatchHandlerTest extends Specification {
     handler.checked == ["open", "unknown"]
   }
 
+  def "the EAN in #slices counts as listed under #expected"() {
+    given:
+    def effectivities = slices.collect { categories ->
+      def slice = new EanSolvingEffectivityDto()
+      slice.setEansByCategory(categories.collectEntries { [(it): [EAN] as Set] })
+      slice
+    }
+
+    when:
+    def effectivity = GOPACSRedispatchHandler.effectivityOf(EAN, effectivities)
+
+    then:
+    (effectivity instanceof GOPACSRedispatchHandler.Effectivity.Listed
+            ? effectivity.category()
+            : null) == expected
+
+    where:
+    slices                                            | expected
+    [["BUY_LOW_SELL_HIGH"]]                           | "BUY_LOW_SELL_HIGH"
+    [["BUY_NONE_SELL_NONE"]]                          | null
+    [[]]                                              | null
+    [["BUY_NONE_SELL_NONE"], ["BUY_HIGH_SELL_LOW"]]   | "BUY_HIGH_SELL_LOW"
+    [["BUY_SOME_SELL_NONE"]]                          | null
+  }
+
+  def "the first effective span in time order decides, whatever order GOPACS returns them in"() {
+    given:
+    long hour = 3_600_000L
+    def effectivities = [
+      span(NOW + 2 * hour, NOW + 3 * hour, [BUY_LOW_SELL_HIGH: [EAN] as Set]),
+      span(NOW, NOW + hour, [BUY_NONE_SELL_NONE: [EAN] as Set]),
+      span(NOW + hour, NOW + 2 * hour, [BUY_HIGH_SELL_LOW: [EAN] as Set])
+    ]
+
+    expect:
+    GOPACSRedispatchHandler.effectivityOf(EAN, effectivities).category() == "BUY_HIGH_SELL_LOW"
+  }
+
+  def "shows span times in Dutch time, whatever zone the server runs in"() {
+    expect:
+    GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.parse("2026-12-16T13:00:00Z")) == "2026-12-16 14:00"
+    GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.parse("2026-07-01T13:00:00Z")) == "2026-07-01 15:00"
+  }
+
+  def "describes the category of the EAN per time span"() {
+    given:
+    def format = { long millis ->
+      GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.ofEpochMilli(millis))
+    }
+    def effectivities = [
+      span(NOW + 7_200_000, NOW + 10_800_000, [BUY_NONE_SELL_NONE: [EAN] as Set]),
+      span(NOW + 3_600_000, NOW + 7_200_000, [BUY_HIGH_SELL_LOW: ["other"] as Set]),
+      span(NOW, NOW + 3_600_000, [BUY_LOW_SELL_HIGH: [EAN] as Set]),
+    ]
+
+    expect: "in time order, without the span that does not list the EAN"
+    GOPACSRedispatchHandler.describePeriods(EAN, effectivities) ==
+            "${format(NOW)} - ${format(NOW + 3_600_000)}: BUY_LOW_SELL_HIGH\n" +
+            "${format(NOW + 7_200_000)} - ${format(NOW + 10_800_000)}: BUY_NONE_SELL_NONE"
+    GOPACSRedispatchHandler.describePeriods(EAN, []) == null
+  }
+
   def "logs the HTTP status when the error body cannot be read"() {
     given: "a 503 without an entity stream, where RESTEasy throws on readEntity"
     def response = Stub(Response) {
@@ -235,6 +299,16 @@ class GOPACSRedispatchHandlerTest extends Specification {
     def announcement = announcement(id)
     announcement.setBidValidityPeriod(bidValidityPeriod)
     return announcement
+  }
+
+  static EanSolvingEffectivityDto span(long start, long end, Map<String, Set<String>> eansByCategory) {
+    def during = new TimeSpanDto()
+    during.setStartTime(start)
+    during.setEndTime(end)
+    def span = new EanSolvingEffectivityDto()
+    span.setDuring(during)
+    span.setEansByCategory(eansByCategory)
+    return span
   }
 
   static GOPACSRedispatchHandler.Effectivity listed() {
