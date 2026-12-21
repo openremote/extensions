@@ -308,8 +308,7 @@ public class GOPACSRedispatchHandler {
     // GOPACS keeps listing announcements as open after their problem period has ended, while its
     // effectivity endpoint rejects them with HTTP 400 MSG_PROBLEM_NOT_OPEN, so drop those here.
     // Announcements whose bid validity has ended are dropped too: Distro refuses orders for them,
-    // and
-    // the selected announcement would otherwise keep out one that can still be ordered.
+    // and the selected announcement would otherwise keep out one that can still be ordered.
     long now = timerService.getCurrentTimeMillis();
     List<AnnouncementDto> relevant =
         announcements.stream()
