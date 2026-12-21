@@ -250,7 +250,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         .map(asset -> (EmsGOPACSAsset) asset)
         .forEach(
             asset -> {
-              reconcileGopacsAsset(asset);
+              reconcileGopacsAsset(asset.getId());
               syncDistroGopacsInputsFrom(asset);
             });
 
@@ -262,8 +262,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                 .types(EmsDistroEnergyAsset.class)
                 .attributeName(EmsDistroEnergyAsset.PORTFOLIO.getName()))
         .stream()
-        .map(asset -> (EmsDistroEnergyAsset) asset)
-        .forEach(this::reconcileDistroEnergyHandler);
+        .forEach(asset -> reconcileDistroEnergyHandler(asset.getId()));
 
     // Start Distro GOPACS order handler for every Distro Energy asset that has it enabled
     services
@@ -273,8 +272,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                 .types(EmsDistroEnergyAsset.class)
                 .attributeName(EmsDistroEnergyAsset.GOPACS_ENABLED.getName()))
         .stream()
-        .map(asset -> (EmsDistroEnergyAsset) asset)
-        .forEach(this::reconcileDistroGopacsHandler);
+        .forEach(asset -> reconcileDistroGopacsHandler(asset.getId()));
   }
 
   private void startOptimisation(String assetId) {
@@ -503,11 +501,27 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
    * event and the attribute events raised from the same save converge on one outcome instead of
    * each running their own stop/start pair.
    */
-  private void reconcileGopacsAsset(EmsGOPACSAsset asset) {
+  private void reconcileGopacsAsset(String assetId) {
     synchronized (gopacsLifecycleLock) {
+      EmsGOPACSAsset asset = findSaved(assetId, EmsGOPACSAsset.class);
+      if (asset == null) {
+        return;
+      }
       reconcileGopacsHandler(asset);
       reconcileRedispatchHandler(asset);
     }
+  }
+
+  /**
+   * The asset as saved now, or null once it is deleted, in which case its DELETE event stops the
+   * handlers. The reconcile methods read it under their lifecycle lock: Core hands events to
+   * subscribers on a thread pool, so an asset read before the lock can be older than the state
+   * another thread already applied, and the thread that takes the lock last would roll the handlers
+   * back to it.
+   */
+  private <T extends Asset<?>> T findSaved(String assetId, Class<T> type) {
+    Asset<?> asset = services.getAssetStorageService().find(assetId);
+    return type.isInstance(asset) ? type.cast(asset) : null;
   }
 
   /** Undeploys the GOPACS handler and the redispatch poller of a deleted asset. */
@@ -592,8 +606,12 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
    * submits the same parent's forecast under the same portfolio and client key is left alone, so
    * the persistence event and the attribute events of one save restart it at most once.
    */
-  private void reconcileDistroEnergyHandler(EmsDistroEnergyAsset asset) {
+  private void reconcileDistroEnergyHandler(String assetId) {
     synchronized (distroEnergyLifecycleLock) {
+      EmsDistroEnergyAsset asset = findSaved(assetId, EmsDistroEnergyAsset.class);
+      if (asset == null) {
+        return;
+      }
       DistroEnergyHandler running = distroEnergyHandlerMap.get(asset.getId());
       if (running != null && running.matches(asset)) {
         return;
@@ -709,9 +727,12 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
    * orders: the new handler restores them from the asset, takes over the cancels still to retry,
    * and polls them with the new client.
    */
-  private void reconcileDistroGopacsHandler(EmsDistroEnergyAsset asset) {
+  private void reconcileDistroGopacsHandler(String assetId) {
     synchronized (distroGopacsLifecycleLock) {
-      String assetId = asset.getId();
+      EmsDistroEnergyAsset asset = findSaved(assetId, EmsDistroEnergyAsset.class);
+      if (asset == null) {
+        return;
+      }
       boolean enabled = asset.getGopacsEnabled().orElse(false);
       String portfolio = asset.getGopacsPortfolio().filter(p -> !p.isBlank()).orElse(null);
       DistroGopacsHandler.Credentials credentials = DistroGopacsHandler.Credentials.of(asset);
@@ -820,7 +841,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         // necessarily the key the running handler was registered under.
         case DELETE -> stopGopacsAsset(emsGOPACSAsset.getId());
         case CREATE, UPDATE -> {
-          reconcileGopacsAsset(emsGOPACSAsset);
+          reconcileGopacsAsset(emsGOPACSAsset.getId());
           syncDistroGopacsInputsFrom(emsGOPACSAsset);
         }
       }
@@ -835,14 +856,13 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
           stopDistroGopacsHandler(assetId);
         }
         case CREATE, UPDATE -> {
-          reconcileDistroGopacsHandler(emsDistroEnergyAsset);
+          reconcileDistroGopacsHandler(assetId);
           // Also covers the Distro asset being created after, or moved next to, its GOPACS
           // sibling.
           syncDistroGopacsInputsTo(emsDistroEnergyAsset);
-          reconcileDistroEnergyHandler(emsDistroEnergyAsset);
+          reconcileDistroEnergyHandler(assetId);
         }
-        // DELETE_FINISHED is the physical removal of an asset DELETE already stopped. Its entity
-        // still carries the removed asset's settings, so reconciling would start it again.
+        // DELETE_FINISHED is the physical removal of an asset DELETE already stopped.
         default -> {}
       }
     }
@@ -1196,7 +1216,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     // republishes every attribute whether it changed or not. Both paths run the same reconcile, so
     // whichever arrives second finds the handler already in its target state and leaves it alone.
     if (GOPACS_LIFECYCLE_ATTRIBUTES.contains(attributeName)) {
-      reconcileGopacsAsset(gopacsAsset);
+      reconcileGopacsAsset(assetId);
     }
 
     if (GOPACS_TO_DISTRO_INPUTS.keySet().stream()
@@ -1254,7 +1274,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
     // start validates them again.
     if (attributeName.equals(EmsDistroEnergyAsset.PORTFOLIO.getName())
         || attributeName.equals(EmsDistroEnergyAsset.CLIENT_KEY.getName())) {
-      reconcileDistroEnergyHandler(emsDistroEnergyAsset);
+      reconcileDistroEnergyHandler(assetId);
     }
 
     // The GOPACS order handler only runs under a gopacsPortfolio and its own credentials, so a
@@ -1263,7 +1283,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         || attributeName.equals(EmsDistroEnergyAsset.GOPACS_PORTFOLIO.getName())
         || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_ID.getName())
         || attributeName.equals(EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET.getName())) {
-      reconcileDistroGopacsHandler(emsDistroEnergyAsset);
+      reconcileDistroGopacsHandler(assetId);
     } else if (DistroGopacsHandler.INPUTS.contains(attributeName)) {
       DistroGopacsHandler handler = distroGopacsHandlerMap.get(assetId);
       if (handler != null) {

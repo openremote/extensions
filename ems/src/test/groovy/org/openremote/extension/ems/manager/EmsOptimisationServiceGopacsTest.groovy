@@ -159,6 +159,16 @@ class EmsOptimisationServiceGopacsTest extends Specification {
             oldValue)
   }
 
+  /** Commits the change the way Core does, then publishes its persistence event. */
+  private void persist(PersistenceEvent.Cause cause, EmsGOPACSAsset asset) {
+    if (cause == PersistenceEvent.Cause.DELETE) {
+      storedAssets.remove(asset.id)
+    } else {
+      storedAssets[asset.id] = asset
+    }
+    service.processAssetChange(event(cause, asset))
+  }
+
   /**
    * Saves the asset the way the manager does: the persistence event for the merge, then an attribute
    * event per attribute. A save that touches anything besides the attributes, a rename for instance,
@@ -169,8 +179,7 @@ class EmsOptimisationServiceGopacsTest extends Specification {
   private void save(
           PersistenceEvent.Cause cause, EmsGOPACSAsset asset, String oldEan = null,
           Boolean oldRedispatchEnabled = null) {
-    storedAssets[asset.getId()] = asset
-    service.processAssetChange(event(cause, asset))
+    persist(cause, asset)
     asset.getAttributes().values().each { attribute ->
       def oldValue
       if (attribute.getName() == EmsGOPACSAsset.CONTRACTED_EAN.getName() && oldEan != null) {
@@ -185,9 +194,21 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     }
   }
 
+  def "an event that carries an older state than the saved asset leaves the handler alone"() {
+    given:
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN))
+
+    when: "an event thread that read the asset before the last save takes the lock last"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN)))
+
+    then: "the handler follows the saved asset"
+    createdHandlers.size() == 1
+    createdHandlers[0].undeployCount == 0
+  }
+
   def "CREATE deploys a handler for the asset's EAN"() {
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset())
 
     then: "it runs with the asset's own credentials"
     createdHandlers.size() == 1
@@ -202,7 +223,7 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "CREATE with redispatch enabled also starts a redispatch poller for the EAN"() {
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
 
     then:
     createdRedispatchHandlers.size() == 1
@@ -212,11 +233,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "DELETE undeploys the handler"() {
     given: "a deployed handler"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset())
     def original = createdHandlers[0]
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.DELETE, gopacsAsset())
 
     then:
     original.undeployCount == 1
@@ -224,11 +245,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "DELETE stops the redispatch poller"() {
     given: "a running poller"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.DELETE, gopacsAsset(EAN, ASSET_ID, true))
 
     then:
     original.stopCount == 1
@@ -236,11 +257,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "DELETE undeploys the handler registered under the EAN it was created with"() {
     given: "a handler deployed for the original EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN))
     def original = createdHandlers[0]
 
     when: "the asset is deleted carrying a different EAN than the one it was registered under"
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, gopacsAsset(OTHER_EAN)))
+    persist(PersistenceEvent.Cause.DELETE, gopacsAsset(OTHER_EAN))
 
     then: "the handler is stopped by asset id rather than missed by key"
     original.undeployCount == 1
@@ -248,13 +269,13 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "DELETE stops the redispatch poller registered under the EAN it was started with"() {
     given: "a poller running for the original EAN"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(
+            PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when: "the asset is deleted carrying a different EAN than the one it was registered under"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.DELETE, gopacsAsset(OTHER_EAN, ASSET_ID, true)))
+    persist(
+            PersistenceEvent.Cause.DELETE, gopacsAsset(OTHER_EAN, ASSET_ID, true))
 
     then: "the poller is stopped by asset id rather than missed by key"
     original.stopCount == 1
@@ -262,11 +283,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE with the same EAN leaves the deployed handler alone"() {
     given: "a deployed handler"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset())
     def original = createdHandlers[0]
 
     when: "the asset is saved without changing the EAN, for instance a rename"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset())
 
     then: "the handler keeps its participant cache and any UFTP conversation in flight"
     original.undeployCount == 0
@@ -275,11 +296,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE that clears the EAN undeploys the handler without deploying a replacement"() {
     given: "a deployed handler"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset())
     def original = createdHandlers[0]
 
     when: "the asset is saved with the contracted EAN emptied"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset("")))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(""))
 
     then: "no EAN means no endpoint, so the handler is stopped and none takes its place"
     original.undeployCount == 1
@@ -288,11 +309,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE with a changed EAN undeploys the handler registered under the old EAN"() {
     given: "a deployed handler for the original EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN))
     def original = createdHandlers[0]
 
     when: "the asset is saved with a different EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN))
 
     then: "the old handler is stopped rather than left running under the old key"
     original.undeployCount == 1
@@ -303,11 +324,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE with the same EAN leaves the redispatch poller running"() {
     given: "a running poller"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when: "the asset is saved without changing the EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(EAN, ASSET_ID, true))
 
     then: "the poller keeps its in-memory announcement bookkeeping rather than being restarted"
     original.stopCount == 0
@@ -316,10 +337,10 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE that enables redispatch on save starts a poller"() {
     given: "an asset without redispatch"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, false)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, false))
 
     when: "the asset is saved with redispatch switched on"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(EAN, ASSET_ID, true))
 
     then:
     createdRedispatchHandlers.size() == 1
@@ -329,11 +350,11 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE that disables redispatch on save stops the poller"() {
     given: "a running poller"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when: "the asset is saved with redispatch switched off"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(EAN, ASSET_ID, false)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(EAN, ASSET_ID, false))
 
     then:
     original.stopCount == 1
@@ -342,12 +363,12 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE with a changed EAN re-keys the redispatch poller"() {
     given: "a running poller for the original EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when: "the asset is saved with a different EAN"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN, ASSET_ID, true)))
+    persist(
+            PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN, ASSET_ID, true))
 
     then: "the stale poller is stopped and a new one polls under the new EAN"
     original.stopCount == 1
@@ -358,12 +379,12 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "UPDATE with a changed EAN and redispatch disabled stops the stale poller without starting one"() {
     given: "a running poller for the original EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when: "the asset is saved with a different EAN and redispatch switched off"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN, ASSET_ID, false)))
+    persist(
+            PersistenceEvent.Cause.UPDATE, gopacsAsset(OTHER_EAN, ASSET_ID, false))
 
     then:
     original.stopCount == 1
@@ -485,12 +506,12 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "a handler deployed for an EAN already in use undeploys the one it displaces"() {
     given: "a deployed handler for the EAN"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID))
     def original = createdHandlers[0]
 
     when: "a second asset is created with the same contracted EAN"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, OTHER_ASSET_ID)))
+    persist(
+            PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, OTHER_ASSET_ID))
 
     then: "the displaced handler is undeployed instead of being left with no key to stop it by"
     original.undeployCount == 1
@@ -500,13 +521,13 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "a redispatch poller started for an EAN already in use stops the one it displaces"() {
     given: "a running poller for the EAN"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
+    persist(
+            PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
     def original = createdRedispatchHandlers[0]
 
     when: "a second asset is created with the same contracted EAN and redispatch enabled"
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, OTHER_ASSET_ID, true)))
+    persist(
+            PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, OTHER_ASSET_ID, true))
 
     then: "the displaced poller is stopped and its client closed"
     original.stopCount == 1
@@ -516,9 +537,9 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
   def "stop undeploys every deployed handler"() {
     given: "handlers for two assets, one of them polling redispatch"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true)))
-    service.processAssetChange(
-            event(PersistenceEvent.Cause.CREATE, gopacsAsset(OTHER_EAN, OTHER_ASSET_ID)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(EAN, ASSET_ID, true))
+    persist(
+            PersistenceEvent.Cause.CREATE, gopacsAsset(OTHER_EAN, OTHER_ASSET_ID))
 
     when:
     service.stop(null)
@@ -535,7 +556,7 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     createFailure = new IllegalArgumentException("unusable URL")
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset())
 
     then: "the failure stays inside the service, which start() relies on to keep starting"
     noExceptionThrown()
@@ -543,7 +564,7 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
     when: "the config is fixed and the asset saved again"
     createFailure = null
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset())
 
     then: "nothing was registered for the EAN, so the handler deploys"
     createdHandlers.size() == 1
@@ -555,7 +576,7 @@ class EmsOptimisationServiceGopacsTest extends Specification {
     deployFailure = new RuntimeException("deployment failed")
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset())
 
     then: "the failure stays inside the service and the handler's client is closed"
     noExceptionThrown()
@@ -564,7 +585,7 @@ class EmsOptimisationServiceGopacsTest extends Specification {
 
     when: "the asset is saved again once deploy succeeds"
     deployFailure = null
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset()))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset())
 
     then: "a fresh handler deploys instead of the failed one being kept"
     createdHandlers.size() == 2

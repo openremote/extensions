@@ -59,6 +59,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   List<RecordingDistroGopacsHandler> createdGopacsHandlers
   Map<String, String> handlerConfig
   AssetStorageService assetStorageService
+  Map<String, EmsDistroEnergyAsset> storedAssets
   EmsOptimisationService service
 
   def setupSpec() {
@@ -70,7 +71,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   }
 
   def setup() {
+    storedAssets = [:]
     assetStorageService = Mock(AssetStorageService)
+    // The service reconciles from the saved asset, so the tests keep what they save in storedAssets.
+    assetStorageService.find(_ as String) >> { String assetId -> storedAssets[assetId] }
     assetStorageService.find(PARENT_ID, false, EmsEnergyOptimisationAsset.class) >>
             new EmsEnergyOptimisationAsset("parent")
     // Saving a Distro asset looks for a GOPACS sibling to copy the announcement inputs from.
@@ -143,9 +147,19 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     return new PersistenceEvent<>(cause, asset, null, null, null)
   }
 
+  /** Commits the change the way Core does, then publishes its persistence event. */
+  private void persist(PersistenceEvent.Cause cause, EmsDistroEnergyAsset asset) {
+    if (cause == PersistenceEvent.Cause.CREATE || cause == PersistenceEvent.Cause.UPDATE) {
+      storedAssets[asset.id] = asset
+    } else {
+      storedAssets.remove(asset.id)
+    }
+    service.processAssetChange(event(cause, asset))
+  }
+
   def "CREATE deploys a handler for the asset"() {
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset())
 
     then: "it submits with the asset's own client key"
     createdHandlers.size() == 1
@@ -155,7 +169,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "no handler starts without a clientKey on the asset"() {
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a", clientKey)))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a", clientKey))
 
     then:
     noExceptionThrown()
@@ -168,8 +182,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "writing the clientKey attribute restarts the handler with the new key"() {
     given:
     def asset = distroAsset()
-    assetStorageService.find(ASSET_ID) >> asset
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
     def original = createdHandlers[0]
 
     when: "the clientKey is written as an attribute, as the UI does"
@@ -195,11 +208,11 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "DELETE undeploys the handler keyed by asset id, not portfolio"() {
     given: "a deployed handler"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset())
     def original = createdHandlers[0]
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, distroAsset()))
+    persist(PersistenceEvent.Cause.DELETE, distroAsset())
 
     then: "the handler for this asset id is undeployed rather than leaked"
     original.undeployCount == 1
@@ -208,11 +221,11 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "the physical removal after DELETE starts no handler again"() {
     given: "a deployed day-ahead and GOPACS order handler"
     def asset = gopacsAsset(true).setClientKey("key-a")
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
 
     when: "Core soft deletes the asset and later removes it, with the entity still carrying its settings"
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, asset))
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE_FINISHED, asset))
+    persist(PersistenceEvent.Cause.DELETE, asset)
+    persist(PersistenceEvent.Cause.DELETE_FINISHED, asset)
 
     then: "both handlers stay stopped"
     createdHandlers.size() == 1
@@ -223,11 +236,11 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "UPDATE undeploys the old handler before deploying its replacement"() {
     given: "a deployed handler for the original portfolio"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a")))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a"))
     def original = createdHandlers[0]
 
     when: "the portfolio changes"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset("portfolio-b")))
+    persist(PersistenceEvent.Cause.UPDATE, distroAsset("portfolio-b"))
 
     then: "the old handler is stopped and exactly one new handler replaces it"
     original.undeployCount == 1
@@ -237,10 +250,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "UPDATE that leaves the portfolio, client key and parent alone keeps the handler"() {
     given:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset())
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset()))
+    persist(PersistenceEvent.Cause.UPDATE, distroAsset())
 
     then:
     createdHandlers.size() == 1
@@ -251,10 +264,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     given:
     assetStorageService.find("optimisationAsset2", false, EmsEnergyOptimisationAsset.class) >>
             new EmsEnergyOptimisationAsset("parent2")
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset())
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, distroAsset().setParentId("optimisationAsset2")))
+    persist(PersistenceEvent.Cause.UPDATE, distroAsset().setParentId("optimisationAsset2"))
 
     then:
     createdHandlers[0].undeployCount == 1
@@ -265,11 +278,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "a save that changes the client key ends with one handler through the attribute event it raises"() {
     given:
     def saved = distroAsset("portfolio-a", "key-b")
-    assetStorageService.find(ASSET_ID) >> saved
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset())
 
     when: "the save arrives as a persistence event and as an attribute event"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, saved))
+    persist(PersistenceEvent.Cause.UPDATE, saved)
     service.processAttributeEventEmsDistroEnergyAsset(
             new AttributeEvent(ASSET_ID, EmsDistroEnergyAsset.CLIENT_KEY.name, "key-b"))
 
@@ -285,7 +297,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     handlerConfig[key] = value
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset()))
+    persist(PersistenceEvent.Cause.CREATE, distroAsset())
 
     then: "the constructor throws before a handler exists, and the service keeps going"
     noExceptionThrown()
@@ -300,7 +312,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "the GOPACS order handler runs while gopacsEnabled is true"() {
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true))
 
     then: "it places orders under the asset's portfolio with the asset's own client"
     createdGopacsHandlers.size() == 1
@@ -309,14 +321,14 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     createdGopacsHandlers[0].credentials == new DistroGopacsHandler.Credentials("client-a", "secret-a")
 
     when: "the asset is saved again while still enabled"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(true))
 
     then: "the running handler is left alone"
     createdGopacsHandlers.size() == 1
     createdGopacsHandlers[0].undeployCalls.isEmpty()
 
     when: "it is disabled"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(false)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(false))
 
     then: "it is stopped for good, canceling its open orders"
     createdGopacsHandlers[0].undeployCalls == [true]
@@ -324,10 +336,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "deleting the asset undeploys its GOPACS order handler"() {
     given:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true))
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, gopacsAsset(true)))
+    persist(PersistenceEvent.Cause.DELETE, gopacsAsset(true))
 
     then: "it is stopped for good, canceling its open orders"
     createdGopacsHandlers[0].undeployCalls == [true]
@@ -335,7 +347,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "stopping the service leaves the open orders for the next start"() {
     given:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true))
 
     when:
     service.stop(null)
@@ -347,8 +359,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "only the GOPACS order inputs are routed to the handler, not its own writes"() {
     given:
     def asset = gopacsAsset(true)
-    assetStorageService.find(ASSET_ID) >> asset
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
 
     when:
     [
@@ -366,10 +377,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "a portfolio change restarts the GOPACS order handler under the new portfolio"() {
     given:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a")))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a"))
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-b")))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-b"))
 
     then: "the old handler cancels its open orders and a new one takes over"
     createdGopacsHandlers[0].undeployCalls == [true]
@@ -381,8 +392,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "writing the gopacsPortfolio attribute starts and restarts the GOPACS order handler"() {
     given: "an enabled asset saved without a gopacsPortfolio, so no handler runs yet"
     def asset = gopacsAsset(true, null)
-    assetStorageService.find(ASSET_ID) >> asset
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
     assert createdGopacsHandlers.isEmpty()
 
     when: "the gopacsPortfolio is written as an attribute, as the UI does"
@@ -410,8 +420,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "the GOPACS order handler ignores the day-ahead portfolio"() {
     given:
     def asset = gopacsAsset(true, "slimstrandnet")
-    assetStorageService.find(ASSET_ID) >> asset
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
 
     when: "the day-ahead portfolio is written as an attribute"
     asset.setPortfolio("slimstrandnet_telemetry_ami")
@@ -426,7 +435,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "no GOPACS order handler starts without a gopacsPortfolio"() {
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, portfolio)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true, portfolio))
 
     then:
     noExceptionThrown()
@@ -441,7 +450,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     def asset = gopacsAsset(true).setGopacsClientId(clientId).setGopacsClientSecret(clientSecret)
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
 
     then:
     noExceptionThrown()
@@ -457,10 +466,10 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "a credential change restarts the GOPACS order handler and keeps its orders"() {
     given:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a")))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a"))
 
     when: "the secret is rotated"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b")))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b"))
 
     then: "the old handler leaves its open orders for the new one, which uses the new secret"
     createdGopacsHandlers[0].undeployCalls == [false]
@@ -471,22 +480,34 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
 
   def "a credential change hands the cancels still to retry to the new GOPACS order handler"() {
     given: "a cancel that failed with the old secret and waits for a retry"
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a")))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a"))
     createdGopacsHandlers[0].cancelRequested << "order-1"
 
     when: "the new secret is entered"
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b")))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b"))
 
     then: "the new handler retries it"
     createdGopacsHandlers[1].cancelRequested == ["order-1"] as Set
   }
 
+  def "an event that carries an older state than the saved asset leaves the GOPACS order handler alone"() {
+    given: "the asset saved with both credentials"
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true))
+
+    when: "an event thread that read the asset before the secret was entered takes the lock last"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", null)))
+
+    then: "the handler follows the saved asset instead of canceling the orders as credentials cleared"
+    createdGopacsHandlers.size() == 1
+    createdGopacsHandlers[0].undeployCalls.isEmpty()
+  }
+
   def "clearing a credential stops the GOPACS order handler for good"() {
     given:
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))
+    persist(PersistenceEvent.Cause.CREATE, gopacsAsset(true))
 
     when:
-    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", null)))
+    persist(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", null))
 
     then: "its open orders are canceled, since nothing could track them afterwards"
     createdGopacsHandlers[0].undeployCalls == [true]
@@ -496,8 +517,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "writing a credential attribute restarts the GOPACS order handler"() {
     given:
     def asset = gopacsAsset(true)
-    assetStorageService.find(ASSET_ID) >> asset
-    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+    persist(PersistenceEvent.Cause.CREATE, asset)
 
     when: "the client secret is written as an attribute, as the UI does"
     asset.setGopacsClientSecret("secret-b")
