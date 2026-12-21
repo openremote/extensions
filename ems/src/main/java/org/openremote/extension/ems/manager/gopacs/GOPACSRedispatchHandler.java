@@ -39,6 +39,7 @@ import org.openremote.container.timer.TimerService;
 import org.openremote.extension.ems.agent.EmsGOPACSAsset;
 import org.openremote.extension.ems.manager.gopacs.dto.AnnouncementDto;
 import org.openremote.extension.ems.manager.gopacs.dto.EanSolvingEffectivityDto;
+import org.openremote.extension.ems.manager.gopacs.dto.TimeSpanDto;
 import org.openremote.manager.asset.AssetProcessingService;
 import org.openremote.manager.asset.AssetStorageService;
 import org.openremote.manager.datapoint.AssetPredictedDatapointService;
@@ -281,12 +282,16 @@ public class GOPACSRedispatchHandler {
     // GOPACS ever returns extras so downstream logic can rely on the invariant.
     // GOPACS keeps listing announcements as open after their problem period has ended, while its
     // effectivity endpoint rejects them with HTTP 400 MSG_PROBLEM_NOT_OPEN, so drop those here.
+    // Announcements whose bid validity has ended are dropped too: Distro refuses orders for them,
+    // and
+    // the selected announcement would otherwise keep out one that can still be ordered.
     long now = timerService.getCurrentTimeMillis();
     List<AnnouncementDto> relevant =
         announcements.stream()
             .filter(a -> ANNOUNCEMENT_TYPE_CONGESTIONMANAGEMENT.equals(a.getType()))
             .filter(a -> ANNOUNCEMENT_STATE_OPEN.equals(a.getAnnouncementState()))
-            .filter(a -> !hasProblemPeriodEnded(a, now))
+            .filter(a -> !hasEnded(a.getProblemPeriod(), now))
+            .filter(a -> !hasEnded(a.getBidValidityPeriod(), now))
             .toList();
 
     if (relevant.isEmpty()) {
@@ -404,12 +409,9 @@ public class GOPACSRedispatchHandler {
     LOG.fine("Redispatch poll completed for EAN: " + contractedEAN);
   }
 
-  private static boolean hasProblemPeriodEnded(AnnouncementDto announcement, long now) {
-    Long end =
-        announcement.getProblemPeriod() != null
-            ? announcement.getProblemPeriod().getEndTime()
-            : null;
-    return end != null && end <= now;
+  /** Whether {@code period} has ended; a period without an end has not. */
+  private static boolean hasEnded(TimeSpanDto period, long now) {
+    return period != null && period.getEndTime() != null && period.getEndTime() <= now;
   }
 
   /**

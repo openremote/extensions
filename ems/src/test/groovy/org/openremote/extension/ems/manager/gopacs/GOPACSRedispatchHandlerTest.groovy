@@ -166,6 +166,24 @@ class GOPACSRedispatchHandlerTest extends Specification {
     handler.checked == ["ongoing"]
   }
 
+  def "skips announcements whose bidding window has ended"() {
+    // Distro refuses orders after the bid validity end, so such an announcement cannot be ordered.
+    given:
+    handler.announcements = [
+      biddingUntil("closed", NOW - 60_000),
+      biddingUntil("closesNow", NOW),
+      biddingUntil("open", NOW + 60_000),
+      announcement("unknown"),
+    ]
+    handler.effectivities = [open: listed(), unknown: listed()]
+
+    when:
+    handler.pollAndProcess()
+
+    then:
+    handler.checked == ["open", "unknown"]
+  }
+
   def "logs the HTTP status when the error body cannot be read"() {
     given: "a 503 without an entity stream, where RESTEasy throws on readEntity"
     def response = Stub(Response) {
@@ -207,6 +225,15 @@ class GOPACSRedispatchHandlerTest extends Specification {
     problemPeriod.setEndTime(problemEnd)
     def announcement = announcement(id)
     announcement.setProblemPeriod(problemPeriod)
+    return announcement
+  }
+
+  static AnnouncementDto biddingUntil(String id, long bidValidityEnd) {
+    def bidValidityPeriod = new TimeSpanDto()
+    bidValidityPeriod.setStartTime(bidValidityEnd - 3_600_000)
+    bidValidityPeriod.setEndTime(bidValidityEnd)
+    def announcement = announcement(id)
+    announcement.setBidValidityPeriod(bidValidityPeriod)
     return announcement
   }
 

@@ -188,8 +188,8 @@ sequenceDiagram
 **Selection rules:** per poll, the handler keeps only `CONGESTIONMANAGEMENT` / `ANNOUNCEMENT_OPEN` announcements whose
 problem period has not ended and where the contracted EAN appears in some EAN-effectivity category. GOPACS keeps listing
 announcements as open after their problem period ends, but its effectivity endpoint rejects them with HTTP 400
-`MSG_PROBLEM_NOT_OPEN`, so the handler skips them before the effectivity check. An announcement whose bid window has
-closed stays eligible until its problem period ends. The contracted EAN can be in several open announcements at once, so
+`MSG_PROBLEM_NOT_OPEN`, so the handler skips them before the effectivity check. It also skips announcements whose bid
+validity has ended, as Distro refuses orders for them. The contracted EAN can be in several open announcements at once, so
 the selected announcement stays selected while it is open and still lists the EAN, even when a `MANDATORY` one opens.
 Only then does the handler select another, preferring `MANDATORY` over `VOLUNTARY` when more than one matches.
 
