@@ -469,6 +469,18 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     createdGopacsHandlers[1].deployCount == 1
   }
 
+  def "a credential change hands the cancels still to retry to the new GOPACS order handler"() {
+    given: "a cancel that failed with the old secret and waits for a retry"
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true, "portfolio-a", "secret-a")))
+    createdGopacsHandlers[0].cancelRequested << "order-1"
+
+    when: "the new secret is entered"
+    service.processAssetChange(event(PersistenceEvent.Cause.UPDATE, gopacsAsset(true, "portfolio-a", "secret-b")))
+
+    then: "the new handler retries it"
+    createdGopacsHandlers[1].cancelRequested == ["order-1"] as Set
+  }
+
   def "clearing a credential stops the GOPACS order handler for good"() {
     given:
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, gopacsAsset(true)))

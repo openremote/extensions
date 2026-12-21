@@ -174,8 +174,9 @@ public class DistroGopacsHandler {
 
   /**
    * References of the orders the operator asked to cancel, so {@link #retryRequestedCancels}
-   * retries a cancel that failed after every poll. Held in memory only: after a restart the {@code
-   * CANCEL_FAILED} history entry is what is left of the request.
+   * retries a cancel that failed after every poll. Held in memory only: a handler restarted for new
+   * credentials takes them over, see {@link #takeOverCancelRequests}, but after a manager restart
+   * the {@code CANCEL_FAILED} history entry is what is left of the request.
    */
   protected final Set<String> cancelRequested = new HashSet<>();
 
@@ -290,6 +291,18 @@ public class DistroGopacsHandler {
   /** The OAuth client this handler places its orders with. */
   public Credentials getCredentials() {
     return credentials;
+  }
+
+  /**
+   * Takes over the cancels the handler this one replaces still had to retry. A secret rotated at
+   * Distro makes cancels fail with 401, which are kept for a retry, and the operator then enters
+   * the new secret: without this the restart would drop them and the orders could still match. Call
+   * before {@link #deploy()}.
+   */
+  public synchronized void takeOverCancelRequests(DistroGopacsHandler previous) {
+    synchronized (previous) {
+      cancelRequested.addAll(previous.cancelRequested);
+    }
   }
 
   /**

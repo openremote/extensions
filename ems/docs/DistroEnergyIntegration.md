@@ -238,7 +238,7 @@ start and drop what the operator entered.
 | `gopacsLastSync`                     | Timestamp        | ✓         | When the tracked orders were last refreshed                                                      |
 
 Changing `gopacsClientId` or `gopacsClientSecret` restarts the handler with the new client and keeps the tracked orders,
-so a rotated secret does not cancel anything. Clearing either one stops the handler and cancels the open orders, like
+so a rotated secret does not cancel anything. A cancel that failed with the old secret is retried with the new one. Clearing either one stops the handler and cancels the open orders, like
 setting `gopacsEnabled` to `false`.
 
 #### Upgrading Existing Installations

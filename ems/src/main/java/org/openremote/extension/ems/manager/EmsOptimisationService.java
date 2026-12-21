@@ -706,7 +706,8 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
    * <p>A portfolio change stops the handler like a disable, canceling the open orders placed under
    * the old portfolio, and starts a new one. So does clearing a credential, since nothing could
    * track those orders afterwards. A credential change alone, such as a rotated secret, keeps the
-   * orders: the new handler restores them from the asset and polls them with the new client.
+   * orders: the new handler restores them from the asset, takes over the cancels still to retry,
+   * and polls them with the new client.
    */
   private void reconcileDistroGopacsHandler(EmsDistroEnergyAsset asset) {
     synchronized (distroGopacsLifecycleLock) {
@@ -721,6 +722,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                   EmsDistroEnergyAsset.GOPACS_CLIENT_ID,
                   EmsDistroEnergyAsset.GOPACS_CLIENT_SECRET));
       DistroGopacsHandler running = distroGopacsHandlerMap.get(assetId);
+      DistroGopacsHandler replaced = null;
       boolean samePortfolio = running != null && running.getPortfolio().equals(portfolio);
       boolean upToDate =
           running == null
@@ -741,6 +743,7 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
                   + assetId);
           distroGopacsHandlerMap.remove(assetId);
           running.undeploy(false);
+          replaced = running;
         } else {
           LOG.info(
               String.format(
@@ -782,6 +785,9 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
         // An unusable URL must not take down the rest of the EMS service.
         LOG.log(Level.SEVERE, "Failed to deploy Distro GOPACS handler for asset: " + assetId, e);
         return;
+      }
+      if (replaced != null) {
+        handler.takeOverCancelRequests(replaced);
       }
       // Registered before deploy() for the same reason as the day-ahead handler.
       distroGopacsHandlerMap.put(assetId, handler);
