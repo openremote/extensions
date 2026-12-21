@@ -238,8 +238,8 @@ start and drop what the operator entered.
 | `gopacsLastSync`                     | Timestamp        | ✓         | When the tracked orders were last refreshed                                                      |
 
 Changing `gopacsClientId` or `gopacsClientSecret` restarts the handler with the new client and keeps the tracked orders,
-so a rotated secret does not cancel anything. A cancel that failed with the old secret is retried with the new one. Clearing either one stops the handler and cancels the open orders, like
-setting `gopacsEnabled` to `false`.
+so a rotated secret does not cancel anything. A cancel that failed with the old secret is retried with the new one.
+Clearing either one stops the handler and cancels the open orders, like setting `gopacsEnabled` to `false`.
 
 #### Upgrading Existing Installations
 
@@ -256,9 +256,9 @@ stay at Distro in the meantime and are picked up again once the handler starts. 
 3. Enter the credentials on each `Ems Distro Energy Asset`. Edit mode of the asset viewer lists every attribute, so this
    works before the viewer config has the new panel entries.
 4. Check that `daysSubmitted` and `lastSubmission` update after the next run at half past the hour. For assets with
-   `gopacsEnabled`, check the manager log for `Deployed Distro GOPACS handler for asset …` at startup, and for no
-   `Failed to list the Distro GOPACS orders for asset …` after the first poll five minutes later. `gopacsLastSync` only
-   updates while the asset tracks orders, so it does not show whether the credentials work.
+   `gopacsEnabled`, check the manager log for `Deployed Distro GOPACS handler for asset …` once the credentials are
+   saved, and for no `Failed to list the Distro GOPACS orders for asset …` after the first poll five minutes later.
+   `gopacsLastSync` only updates while the asset tracks orders, so it does not show whether the credentials work.
 5. Remove the obsolete environment variables from the deployment.
 
 An `Ems Distro Energy Asset` created before GOPACS orders has none of the `gopacs*` attributes, and updating the
@@ -364,8 +364,9 @@ left alone. Every poll replaces again what it refreshed and finds at another pri
 operator asked to cancel keep their price.
 
 Open orders are canceled when the operator sets `gopacsCancelOrders`. A failed cancel is retried after every poll that
-refreshes the order, until the cancel succeeds or the order is no longer open, at the latest when it expires. Each failed
-attempt is recorded as `CANCEL_FAILED` in `gopacsOrderHistory`. The request is kept in memory, so a restart forgets it.
+refreshes the order, until the cancel succeeds or the order is no longer open, at the latest when it expires. Each
+failed attempt is recorded as `CANCEL_FAILED` in `gopacsOrderHistory`. The request is kept in memory, so a manager
+restart forgets it. A handler restarted for new credentials keeps it.
 
 An order stays open when its announcement closes or another announcement is selected. It expires at the bid validity end
 of its announcement, and the operator can cancel it earlier.
