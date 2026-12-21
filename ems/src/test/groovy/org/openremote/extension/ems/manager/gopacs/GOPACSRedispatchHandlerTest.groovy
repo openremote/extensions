@@ -59,7 +59,7 @@ class GOPACSRedispatchHandlerTest extends Specification {
     asset = new EmsGOPACSAsset("gopacs").setId(ASSET_ID)
     sent = []
     def container = Stub(Container) {
-      getConfig() >> [(GOPACSRedispatchHandler.GOPACS_REDISPATCH_API_KEY): "key"]
+      getConfig() >> [:]
       getService(AssetProcessingService) >> Stub(AssetProcessingService) {
         sendAttributeEvent(_, _) >> { AttributeEvent event, String source -> sent << event }
       }
@@ -325,7 +325,7 @@ class GOPACSRedispatchHandlerTest extends Specification {
     List<String> checked = []
 
     FakeGopacsHandler(Container container) {
-      super(EAN, "master", ASSET_ID, container)
+      super(EAN, "master", ASSET_ID, "key", container)
     }
 
     @Override

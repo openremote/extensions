@@ -125,7 +125,8 @@ class DistroGopacsHandlerTest extends Specification {
       getService(AssetProcessingService) >> assetProcessingService
       getScheduledExecutor() >> executor
     }
-    handler = new DistroGopacsHandler(ASSET_ID, PORTFOLIO, container, resource)
+    handler = new DistroGopacsHandler(
+            ASSET_ID, PORTFOLIO, new DistroGopacsHandler.Credentials("client-id", "client-secret"), container, resource)
     // Adopting untracked orders has its own tests; elsewhere the first poll would list them too.
     handler.adopted = true
   }

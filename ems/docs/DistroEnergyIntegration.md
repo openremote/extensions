@@ -20,16 +20,15 @@ The day-ahead API rules that shape the integration:
 - For next-day delivery Distro uses the most recent submission received before **09:00 Europe/Amsterdam** on the
   preceding day
 
-### One Distro Customer per Manager
+### Credentials per Asset
 
-The Distro credentials are environment variables, so every realm on a manager shares them. Distro assigns a portfolio
-to each OAuth client and refuses orders for any other, so a realm cannot reach another customer's portfolio by setting
-it on an asset. It can act under the shared client's portfolio, though: any user who may edit an `Ems Distro Energy
-Asset` in any realm can submit day-ahead orders or place GOPACS orders on behalf of the Distro customer.
+Each `Ems Distro Energy Asset` carries its own Distro credentials, so every realm on a manager brings its own Distro
+client. Distro assigns a portfolio to each client and refuses orders for any other, which keeps a realm out of another
+customer's portfolio. A handler does not start while a credential it needs is blank.
 
-Only enable the integration on a manager that serves a single Distro customer, or where every realm with an `Ems Distro
-Energy Asset` acts for that customer. Per-realm credentials are tracked in
-[#142](https://github.com/openremote/extensions/issues/142).
+The UI shows the credentials in plain text, and the API returns them, to every unrestricted user in the realm who may
+read the asset. Restricted users never receive them, not even for assets linked to them, because the credential
+attributes lack `accessRestrictedRead`. Make every user who may not see the credentials a restricted user.
 
 ### Getting Started
 
@@ -37,17 +36,17 @@ To submit day-ahead orders through OpenRemote, you need the following:
 
 1. **Portfolio identifier** — The day-ahead portfolio agreed with Distro: the portfolio followed by the subportfolio,
    e.g. `slimstrandnet_telemetry_ami`. GOPACS orders use the portfolio alone, see [GOPACS Orders](#gopacs-orders)
-2. **Client key** — The API key for the Distro API, sent as the `x-client-key` header
+2. **Client key** — The API key for the Distro API, sent as the `x-client-key` header. It goes on the asset as
+   `clientKey`
 3. **Net power forecast** — An `Ems Energy Optimisation Asset` whose `powerNet` attribute has predicted data points
    for the coming days. These predicted values are what gets submitted
 
 #### Configuration
 
-The following environment variables must be set on the OpenRemote manager:
+The following optional environment variables apply to every Distro asset on the manager:
 
 | Variable                         | Required | Description                                                                                                      |
 | -------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DISTRO_ENERGY_CLIENT_KEY`       | Yes      | Client key for the Distro API, sent as the `x-client-key` header. The handler does not start without it.         |
 | `DISTRO_ENERGY_BASE_URL`         | No       | Base URL of the Distro API (default: `https://ibt.prod.distro.energy/api/v1`)                                    |
 | `DISTRO_ENERGY_TIMEZONE`         | No       | Market time zone, used for delivery days, ISP positions and the 09:00 gate closure (default: `Europe/Amsterdam`) |
 | `DISTRO_ENERGY_REQUEST_INTERVAL` | No       | Minutes between submission runs (default: `60`)                                                                  |
@@ -55,12 +54,13 @@ The following environment variables must be set on the OpenRemote manager:
 #### Asset Setup
 
 In OpenRemote, create an `Ems Distro Energy Asset` as a child of an `Ems Energy Optimisation Asset` and set the
-`portfolio` attribute to your Distro day-ahead portfolio, including the subportfolio. The parent's `powerNet` forecast
-is submitted for this portfolio.
+`portfolio` attribute to your Distro day-ahead portfolio, including the subportfolio, and `clientKey` to its client key.
+The parent's `powerNet` forecast is submitted for this portfolio.
 
 | Attribute        | Value Type       | Read-only | Purpose                                                                                                                     |
 | ---------------- | ---------------- | --------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `portfolio`      | Text             |           | Distro day-ahead portfolio, e.g. `slimstrandnet_telemetry_ami`. Setting or changing it (re)starts the handler.              |
+| `clientKey`      | Text (secret)    |           | Client key for the day-ahead API, sent as the `x-client-key` header. Setting or changing it (re)starts the handler.         |
 | `lastSubmission` | Timestamp        | ✓         | When the last run that submitted at least one delivery day finished.                                                        |
 | `daysSubmitted`  | Positive integer | ✓         | Number of delivery days submitted by the last run, which in practice is the forecast horizon in days. Written on every run. |
 
@@ -81,14 +81,16 @@ distroenergy/
 ```
 
 `EmsOptimisationService` owns the handler lifecycle. It starts a handler at boot for every `Ems Distro Energy Asset`
-with a `portfolio`, restarts it when the asset or its `portfolio` changes, and stops it when the asset is deleted.
+with a `portfolio`, restarts it when its parent, `portfolio` or `clientKey` changes, and stops it when the asset is
+deleted.
 Handlers are keyed by asset id, so editing the portfolio replaces the handler instead of leaving the old one running.
 
 A handler is not deployed, and a warning is logged, when:
 
 - `portfolio` is blank
 - the asset has no parent, or the parent is not an `Ems Energy Optimisation Asset`
-- `DISTRO_ENERGY_CLIENT_KEY` is not set, or the client cannot be created
+- `clientKey` is blank
+- the client cannot be created
 
 These failures only affect that asset. The rest of the EMS service keeps running.
 
@@ -184,23 +186,22 @@ by EAN. Day-ahead submissions use `portfolio`, which adds the subportfolio.
 
 #### Configuration
 
-| Variable                      | Required | Description                                                                                                                           |
-| ----------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `DISTRO_GOPACS_CLIENT_ID`     | Yes      | OAuth client ID provided by Distro                                                                                                    |
-| `DISTRO_GOPACS_CLIENT_SECRET` | Yes      | OAuth client secret provided by Distro                                                                                                |
-| `DISTRO_GOPACS_URL`           | No       | Base URL of the API (default: `https://api.distro.energy/v1`, development: `https://api.dev.distro.energy/v1`)                        |
-| `DISTRO_GOPACS_TOKEN_URL`     | No       | OAuth token endpoint (default: `https://auth.distro.energy/oauth2/token`, development: `https://auth.dev.distro.energy/oauth2/token`) |
+| Variable                  | Required | Description                                                                                                                           |
+| ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `DISTRO_GOPACS_URL`       | No       | Base URL of the API (default: `https://api.distro.energy/v1`, development: `https://api.dev.distro.energy/v1`)                        |
+| `DISTRO_GOPACS_TOKEN_URL` | No       | OAuth token endpoint (default: `https://auth.distro.energy/oauth2/token`, development: `https://auth.dev.distro.energy/oauth2/token`) |
 
-The handler does not start without the two required variables or a `gopacsPortfolio` on the asset. Distro must also
-whitelist the manager's outbound IP address. Tokens are requested with client credentials and scope
+Both variables are optional and apply to every Distro asset on the manager. The OAuth client comes from the asset, see
+below. The handler does not start without a `gopacsPortfolio`, `gopacsClientId` and `gopacsClientSecret` on the asset.
+Distro must also whitelist the manager's outbound IP address. Tokens are requested with client credentials and scope
 `distro-api/gopacs.access`, cached and refreshed shortly before they expire.
 
 #### Asset Setup
 
 1. Place the `Ems Distro Energy Asset` under the same `Ems Energy Optimisation Asset` as the `Ems GOPACS Asset`. The
    announcement is copied from that GOPACS asset, and quantities are pre-filled from that parent's batteries
-2. Set `gopacsPortfolio` to the Distro portfolio, e.g. `slimstrandnet`, and `gopacsEnabled` to `true` on the
-   `Ems Distro Energy Asset`
+2. Set `gopacsPortfolio` to the Distro portfolio, e.g. `slimstrandnet`, `gopacsClientId` and `gopacsClientSecret` to
+   the OAuth client Distro provided for it, and `gopacsEnabled` to `true` on the `Ems Distro Energy Asset`
 
 These attributes are copied from the `Ems GOPACS Asset`:
 
@@ -223,6 +224,8 @@ start and drop what the operator entered.
 | ------------------------------------ | ---------------- | --------- | ------------------------------------------------------------------------------------------------ |
 | `gopacsEnabled`                      | Boolean          |           | Starts or stops the GOPACS order handler. Stopping cancels the open orders                       |
 | `gopacsPortfolio`                    | Text             |           | Distro portfolio the orders are placed under, without the subportfolio                           |
+| `gopacsClientId`                     | Text             |           | OAuth client ID provided by Distro                                                               |
+| `gopacsClientSecret`                 | Text (secret)    |           | OAuth client secret provided by Distro                                                           |
 | `gopacsEan` … `gopacsEanEffectivity` | Copied           | ✓         | Announcement inputs, see the table above                                                         |
 | `gopacsOrderType`                    | Enum             |           | `BUY` or `SELL` (dropdown). Pre-filled from the announcement, may be overridden                  |
 | `gopacsOrderQuantity`                | Number (kW)      |           | Constant power over the whole window. Pre-filled from the batteries, may be overridden           |
@@ -234,7 +237,29 @@ start and drop what the operator entered.
 | `gopacsSettlementHistory`            | JSON object      | ✓         | One data point per order with trades, holding all of them                                        |
 | `gopacsLastSync`                     | Timestamp        | ✓         | When the tracked orders were last refreshed                                                      |
 
+Changing `gopacsClientId` or `gopacsClientSecret` restarts the handler with the new client and keeps the tracked orders,
+so a rotated secret does not cancel anything. A cancel that failed with the old secret is retried with the new one.
+Clearing either one stops the handler and cancels the open orders, like setting `gopacsEnabled` to `false`.
+
 #### Upgrading Existing Installations
+
+Before per-asset credentials, every Distro asset used the `DISTRO_ENERGY_CLIENT_KEY`, `DISTRO_GOPACS_CLIENT_ID` and
+`DISTRO_GOPACS_CLIENT_SECRET` environment variables. The manager no longer reads them. The migration
+`V20261216_1530__AddCredentialAttributes.sql` adds `clientKey`, `gopacsClientId` and `gopacsClientSecret` to every
+existing asset, empty, because SQL cannot read the environment. Until an operator fills them in, the day-ahead and
+GOPACS order handlers of that asset do not start and log a warning naming the missing attributes. Open GOPACS orders
+stay at Distro in the meantime and are picked up again once the handler starts. To upgrade a manager:
+
+1. Collect the client key and the GOPACS Connector client of each realm from Distro. Realms that served the same
+   customer through the shared variables take the same values.
+2. Deploy after the 09:00 gate closure, so the gap closes long before the next one. Submissions reach five days ahead.
+3. Enter the credentials on each `Ems Distro Energy Asset`. Edit mode of the asset viewer lists every attribute, so this
+   works before the viewer config has the new panel entries.
+4. Check that `daysSubmitted` and `lastSubmission` update after the next run at half past the hour. For assets with
+   `gopacsEnabled`, check the manager log for `Deployed Distro GOPACS handler for asset …` once the credentials are
+   saved, and for no `Failed to list the Distro GOPACS orders for asset …` after the first poll five minutes later.
+   `gopacsLastSync` only updates while the asset tracks orders, so it does not show whether the credentials work.
+5. Remove the obsolete environment variables from the deployment.
 
 An `Ems Distro Energy Asset` created before GOPACS orders has none of the `gopacs*` attributes, and updating the
 extension does not add them on its own. The migration `V20261111_01__AddDistroGopacsOrderAttributes.sql` runs when the
@@ -339,8 +364,9 @@ left alone. Every poll replaces again what it refreshed and finds at another pri
 operator asked to cancel keep their price.
 
 Open orders are canceled when the operator sets `gopacsCancelOrders`. A failed cancel is retried after every poll that
-refreshes the order, until the cancel succeeds or the order is no longer open, at the latest when it expires. Each failed
-attempt is recorded as `CANCEL_FAILED` in `gopacsOrderHistory`. The request is kept in memory, so a restart forgets it.
+refreshes the order, until the cancel succeeds or the order is no longer open, at the latest when it expires. Each
+failed attempt is recorded as `CANCEL_FAILED` in `gopacsOrderHistory`. The request is kept in memory, so a manager
+restart forgets it. A handler restarted for new credentials keeps it.
 
 An order stays open when its announcement closes or another announcement is selected. It expires at the bid validity end
 of its announcement, and the operator can cancel it earlier.
