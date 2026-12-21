@@ -554,9 +554,10 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
 
   /**
    * Brings the redispatch poller for the asset in line with its saved state: one poller under the
-   * current EAN when redispatch is enabled, none otherwise. A poller already running for this asset
-   * under that EAN is left alone, because its announcement bookkeeping is in memory only and a
-   * restart would re-record every open announcement in the history.
+   * current EAN with the asset's own API key when redispatch is enabled, none while it is disabled
+   * or the API key is blank. A poller already running for this asset under that EAN with that API
+   * key is left alone, because its announcement bookkeeping is in memory only and a restart would
+   * re-record every open announcement in the history.
    */
   private void reconcileRedispatchHandler(EmsGOPACSAsset asset) {
     String contractedEan = asset.getContractedEan().orElse("");
