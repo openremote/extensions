@@ -205,6 +205,22 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
     original.undeployCount == 1
   }
 
+  def "the physical removal after DELETE starts no handler again"() {
+    given: "a deployed day-ahead and GOPACS order handler"
+    def asset = gopacsAsset(true).setClientKey("key-a")
+    service.processAssetChange(event(PersistenceEvent.Cause.CREATE, asset))
+
+    when: "Core soft deletes the asset and later removes it, with the entity still carrying its settings"
+    service.processAssetChange(event(PersistenceEvent.Cause.DELETE, asset))
+    service.processAssetChange(event(PersistenceEvent.Cause.DELETE_FINISHED, asset))
+
+    then: "both handlers stay stopped"
+    createdHandlers.size() == 1
+    createdHandlers[0].undeployCount == 1
+    createdGopacsHandlers.size() == 1
+    createdGopacsHandlers[0].undeployCalls == [true]
+  }
+
   def "UPDATE undeploys the old handler before deploying its replacement"() {
     given: "a deployed handler for the original portfolio"
     service.processAssetChange(event(PersistenceEvent.Cause.CREATE, distroAsset("portfolio-a")))

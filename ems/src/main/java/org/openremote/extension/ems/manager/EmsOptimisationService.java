@@ -823,14 +823,21 @@ public class EmsOptimisationService extends RouteBuilder implements ContainerSer
       // actually finds the handler to remove, and so DELETE cleans up even if the portfolio
       // attribute is absent on the entity snapshot.
       String assetId = emsDistroEnergyAsset.getId();
-      if (persistenceEvent.getCause() == PersistenceEvent.Cause.DELETE) {
-        stopDistroEnergyHandler(assetId);
-        stopDistroGopacsHandler(assetId);
-      } else {
-        reconcileDistroGopacsHandler(emsDistroEnergyAsset);
-        // Also covers the Distro asset being created after, or moved next to, its GOPACS sibling.
-        syncDistroGopacsInputsTo(emsDistroEnergyAsset);
-        reconcileDistroEnergyHandler(emsDistroEnergyAsset);
+      switch (persistenceEvent.getCause()) {
+        case DELETE -> {
+          stopDistroEnergyHandler(assetId);
+          stopDistroGopacsHandler(assetId);
+        }
+        case CREATE, UPDATE -> {
+          reconcileDistroGopacsHandler(emsDistroEnergyAsset);
+          // Also covers the Distro asset being created after, or moved next to, its GOPACS
+          // sibling.
+          syncDistroGopacsInputsTo(emsDistroEnergyAsset);
+          reconcileDistroEnergyHandler(emsDistroEnergyAsset);
+        }
+        // DELETE_FINISHED is the physical removal of an asset DELETE already stopped. Its entity
+        // still carries the removed asset's settings, so reconciling would start it again.
+        default -> {}
       }
     }
   }
