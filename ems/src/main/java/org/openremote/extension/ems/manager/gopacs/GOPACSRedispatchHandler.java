@@ -485,12 +485,13 @@ public class GOPACSRedispatchHandler {
   }
 
   /**
-   * Finds the first of the {@link #EFFECTIVE_CATEGORIES} GOPACS lists {@code ean} under. Any other
-   * category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order on the EAN would
-   * not help on either side, and an unknown category because what it means is unknown.
+   * Finds the first of the {@link #EFFECTIVE_CATEGORIES} GOPACS lists {@code ean} under, in time
+   * order. Any other category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order
+   * on the EAN would not help on either side, and an unknown category because what it means is
+   * unknown.
    */
   static Effectivity effectivityOf(String ean, List<EanSolvingEffectivityDto> effectivities) {
-    for (EanSolvingEffectivityDto effectivity : effectivities) {
+    for (EanSolvingEffectivityDto effectivity : sortedByStart(effectivities)) {
       if (effectivity.getEansByCategory() == null) {
         continue;
       }

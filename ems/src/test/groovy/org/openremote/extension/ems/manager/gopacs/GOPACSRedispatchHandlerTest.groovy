@@ -193,6 +193,19 @@ class GOPACSRedispatchHandlerTest extends Specification {
     [["BUY_SOME_SELL_NONE"]]                          | null
   }
 
+  def "the first effective span in time order decides, whatever order GOPACS returns them in"() {
+    given:
+    long hour = 3_600_000L
+    def effectivities = [
+      span(NOW + 2 * hour, NOW + 3 * hour, [BUY_LOW_SELL_HIGH: [EAN] as Set]),
+      span(NOW, NOW + hour, [BUY_NONE_SELL_NONE: [EAN] as Set]),
+      span(NOW + hour, NOW + 2 * hour, [BUY_HIGH_SELL_LOW: [EAN] as Set])
+    ]
+
+    expect:
+    GOPACSRedispatchHandler.effectivityOf(EAN, effectivities).category() == "BUY_HIGH_SELL_LOW"
+  }
+
   def "shows span times in Dutch time, whatever zone the server runs in"() {
     expect:
     GOPACSRedispatchHandler.PERIOD_FORMATTER.format(Instant.parse("2026-12-16T13:00:00Z")) == "2026-12-16 14:00"
