@@ -81,8 +81,8 @@ distroenergy/
 ```
 
 `EmsOptimisationService` owns the handler lifecycle. It starts a handler at boot for every `Ems Distro Energy Asset`
-with a `portfolio`, restarts it when the asset, its `portfolio` or its `clientKey` changes, and stops it when the asset
-is deleted.
+with a `portfolio`, restarts it when its parent, `portfolio` or `clientKey` changes, and stops it when the asset is
+deleted.
 Handlers are keyed by asset id, so editing the portfolio replaces the handler instead of leaving the old one running.
 
 A handler is not deployed, and a warning is logged, when:
@@ -255,8 +255,10 @@ stay at Distro in the meantime and are picked up again once the handler starts. 
 2. Deploy after the 09:00 gate closure, so the gap closes long before the next one. Submissions reach five days ahead.
 3. Enter the credentials on each `Ems Distro Energy Asset`. Edit mode of the asset viewer lists every attribute, so this
    works before the viewer config has the new panel entries.
-4. Check that `daysSubmitted` and `lastSubmission` update after the next run at half past the hour, and that
-   `gopacsLastSync` updates within five minutes on assets with `gopacsEnabled`.
+4. Check that `daysSubmitted` and `lastSubmission` update after the next run at half past the hour. For assets with
+   `gopacsEnabled`, check the manager log for `Deployed Distro GOPACS handler for asset …` at startup, and for no
+   `Failed to list the Distro GOPACS orders for asset …` after the first poll five minutes later. `gopacsLastSync` only
+   updates while the asset tracks orders, so it does not show whether the credentials work.
 5. Remove the obsolete environment variables from the deployment.
 
 An `Ems Distro Energy Asset` created before GOPACS orders has none of the `gopacs*` attributes, and updating the

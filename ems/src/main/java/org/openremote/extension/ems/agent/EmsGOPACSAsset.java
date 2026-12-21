@@ -38,7 +38,8 @@ public class EmsGOPACSAsset extends Asset<EmsGOPACSAsset> {
   public static final AttributeDescriptor<String> CONTRACTED_EAN =
       new AttributeDescriptor<>("contractedEAN", ValueType.TEXT);
 
-  // --- Credentials, per asset so each realm brings its own GOPACS participant ---
+  // --- Credentials, per asset. Inbound UFTP still shares one /gopacs endpoint per manager, so only
+  // one asset can receive UFTP messages; see GopacsIntegration.md ---
 
   /** OAuth2 client ID from GOPACS, used to look up participants in the address book. */
   public static final AttributeDescriptor<String> CLIENT_ID =

@@ -39,10 +39,10 @@ import java.util.concurrent.ScheduledExecutorService
 /**
  * Exercises {@link EmsOptimisationService#processAssetChange} and {@link EmsOptimisationService#stop}
  * for {@link EmsGOPACSAsset} persistence events, via a recording {@code GOPACSHandler} subclass
- * rather than a mock of the class. The real constructor runs, so the fake {@code Container} carries
- * the OAuth client config and a readable private-key file; {@code deploy()}/{@code undeploy()} are
- * overridden so no JAX-RS deployment happens and no client is closed. The redispatch poller gets
- * the same treatment with {@code startPolling()}/{@code stopPolling()}.
+ * rather than a mock of the class. The real constructor runs with the asset's credentials and an
+ * empty config; {@code deploy()}/{@code undeploy()} are overridden so no JAX-RS deployment happens
+ * and no client is closed. The redispatch poller gets the same treatment with {@code
+ * startPolling()}/{@code stopPolling()}.
  *
  * {@code gopacsHandlerMap} is keyed by contracted EAN. These tests catch stop calls that use a key
  * the running handler was never registered under: {@code Map.remove} with the wrong key is a silent

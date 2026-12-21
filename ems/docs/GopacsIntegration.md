@@ -52,10 +52,14 @@ In OpenRemote, create an `Ems GOPACS Asset` as a child of an `Ems Energy Optimis
 The handler does not start while any of them is blank, and logs a warning naming the missing attributes. Changing a
 credential redeploys the handler, which drops UFTP conversations still waiting on a delayed response or FlexOffer.
 
-Each asset carries its own credentials, so every realm on a manager acts as its own GOPACS participant. The UI shows
-the credentials in plain text, and the API returns them, to every unrestricted user in the realm who may read the asset.
-Restricted users never receive them, not even for assets linked to them, because the credential attributes lack
-`accessRestrictedRead`. Make every user who may not see the credentials a restricted user.
+Each asset carries its own credentials, and the redispatch poller runs per asset. Inbound UFTP does not: every UFTP
+handler deploys at the same `/gopacs` path, the one deployed last replaces the others, and redeploying or undeploying
+any of them removes the path for all. Only one `Ems GOPACS Asset` per manager can receive UFTP messages; a handler that
+receives a FlexRequest for another asset's EAN rejects it as outside its contracted scope.
+
+The UI shows the credentials in plain text, and the API returns them, to every unrestricted user in the realm who may
+read the asset. Restricted users never receive them, not even for assets linked to them, because the credential
+attributes lack `accessRestrictedRead`. Make every user who may not see the credentials a restricted user.
 
 #### Upgrading Existing Installations
 
