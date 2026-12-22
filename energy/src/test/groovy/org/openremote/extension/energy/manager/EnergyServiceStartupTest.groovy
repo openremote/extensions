@@ -29,10 +29,13 @@ import spock.util.concurrent.PollingConditions
 class EnergyServiceStartupTest extends Specification implements ManagerContainerTrait {
 
   def setupSpec() {
-    def config = defaultConfig()
-    // Keep the provider services loaded while ensuring that neither makes a network request.
-    config.remove(ForecastSolarService.OR_FORECAST_SOLAR_API_KEY)
-    config.remove(ForecastWindService.OR_OPEN_WEATHER_API_APP_ID)
+    // Keep the provider services loaded while ensuring that neither makes a network request. Core
+    // merges this map over the environment and then drops empty values, so an empty value also
+    // overrides a key that is set in the environment.
+    def config = defaultConfig() << [
+      (ForecastSolarService.OR_FORECAST_SOLAR_API_KEY): "",
+      (ForecastWindService.OR_OPEN_WEATHER_API_APP_ID): ""
+    ]
     startContainer(config, defaultServices())
   }
 
