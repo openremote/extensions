@@ -11,6 +11,7 @@ base {
 dependencies {
   api libs.openremote.manager
   implementation project(":energy")
+  implementation project(":knx")
 }
 
 javadoc {
