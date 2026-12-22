@@ -317,6 +317,7 @@ class EmsOptimisationServiceDistroEnergyTest extends Specification {
   def "startup deploys the Distro GOPACS order handler in the producer phase"() {
     given:
     def asset = gopacsAsset(true)
+    storedAssets[asset.id] = asset
     def context = Stub(DefaultCamelContext)
     def broker = Stub(MessageBrokerService) {
       getContext() >> context
