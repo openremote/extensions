@@ -1,0 +1,111 @@
+[
+  {
+    "id": "1knxAgent1234567890123",
+    "version": 0,
+    "name": "KNX Agent 1",
+    "accessPublicRead": false,
+    "realm": "master",
+    "type": "KNXAgent",
+    "attributes": {
+      "NATMode": {
+        "name": "NATMode",
+        "type": "boolean",
+        "meta": null,
+        "value": false
+      },
+      "notes": {
+        "name": "notes",
+        "type": "text",
+        "meta": null,
+        "value": null
+      },
+      "port": {
+        "name": "port",
+        "type": "TCP_IPPortNumber",
+        "meta": null,
+        "value": 3671
+      },
+      "host": {
+        "name": "host",
+        "type": "hostOrIPAddress",
+        "meta": null,
+        "value": "127.0.0.1"
+      },
+      "agentDisabled": {
+        "name": "agentDisabled",
+        "type": "boolean",
+        "meta": null,
+        "value": null
+      },
+      "location": {
+        "name": "location",
+        "type": "GEO_JSONPoint",
+        "meta": null,
+        "value": null
+      },
+      "routingMode": {
+        "name": "routingMode",
+        "type": "boolean",
+        "meta": null,
+        "value": false
+      },
+      "messageSourceAddress": {
+        "name": "messageSourceAddress",
+        "type": "kNXMessageSourceAddress",
+        "meta": null,
+        "value": "1.1.1"
+      },
+      "agentStatus": {
+        "name": "agentStatus",
+        "type": "connectionStatus",
+        "meta": {
+          "readOnly": true
+        },
+        "value": null
+      },
+      "bindHost": {
+        "name": "bindHost",
+        "type": "hostOrIPAddress",
+        "meta": null,
+        "value": "127.0.0.1"
+      }
+    }
+  },
+  {
+    "version": 0,
+    "name": "Living Room Asset",
+    "accessPublicRead": false,
+    "parentId": "1knxAgent1234567890123",
+    "realm": "master",
+    "type": "ThingAsset",
+    "attributes": {
+      "notes": {
+        "name": "notes",
+        "type": "text",
+        "meta": null,
+        "value": null
+      },
+      "location": {
+        "name": "location",
+        "type": "GEO_JSONPoint",
+        "meta": null,
+        "value": null
+      },
+      "light1ToggleOnOff": {
+        "name": "light1ToggleOnOff",
+        "type": "boolean",
+        "meta": {
+          "agentLink": {
+            "type": "KNXAgentLink",
+            "id": "1knxAgent1234567890123",
+            "dpt": "1.001",
+            "actionGroupAddress": "1/0/17",
+            "statusGroupAddress": "0/4/14"
+          },
+          "label": "Light 1 Toggle On/Off"
+        },
+        "value": null
+      }
+    }
+  }
+]

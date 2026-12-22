@@ -17,6 +17,7 @@ Each extension lives in its own subproject directory, for example:
 extensions/
 ├── ems/
 ├── entsoe/
+├── knx/
 ├── build.gradle
 └── settings.gradle
 ```
@@ -31,6 +32,7 @@ Subprojects are included automatically when they contain a `build.gradle` file, 
 | `ems`        | A new extension-based implementation of the Energy Management System with GOPACS support. |
 | `energy`     | Adds the energy domain extension with several energy related assets.                      |
 | `entsoe`     | Agent for retrieving ENTSO-E energy price data and storing it as predicted datapoints.    |
+| `knx`        | Connects to KNX IP interfaces and routers and imports ETS projects.                       |
 
 ## Building
 
@@ -82,6 +84,24 @@ dependencies {
 ```
 
 After the custom project is rebuilt and the OpenRemote Manager is restarted, the extension is available as part of that deployment.
+
+### KNX migration
+
+The standard Manager image includes the KNX extension.
+For a `-core` image, deploy `io.openremote.extension:openremote-knx-extension` at the matching Manager version and its non-Core runtime dependencies in `/deployment/manager/extensions/` before upgrading.
+Keep the existing `KNXAgent` assets and `KNXAgentLink` metadata.
+Avoid installing the extension alongside an older Core that already provides KNX.
+
+Custom Java projects that instantiate or otherwise reference KNX classes need the artifact on their compile classpath.
+For example, use the following dependency in a project with an OpenRemote version catalog.
+
+```groovy
+dependencies {
+    api "io.openremote.extension:openremote-knx-extension:${libs.versions.openremote.get()}"
+}
+```
+
+Update imports from `org.openremote.agent.protocol.knx` to `org.openremote.extension.knx.agent.protocol`, then rebuild and redeploy.
 
 ## Developing an extension
 
