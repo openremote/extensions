@@ -150,7 +150,7 @@
           "include": []
         },
         "attributes": {
-          "include": ["contractedEAN", "redispatchEnabled"]
+          "include": ["contractedEAN", "clientId", "clientSecret", "privateKey", "redispatchEnabled"]
         }
       },
       {
@@ -181,7 +181,7 @@
           "include": []
         },
         "attributes": {
-          "include": ["redispatchEnabled"]
+          "include": ["redispatchEnabled", "redispatchApiKey"]
         }
       },
       {
@@ -201,6 +201,7 @@
             "redispatchBidValidityEnd",
             "redispatchRequestedPower",
             "redispatchEanEffectivity",
+            "redispatchEanEffectivityPeriods",
             "redispatchRequestAreaBuy",
             "redispatchRequestAreaSell",
             "redispatchLastPoll"
@@ -283,7 +284,7 @@
           "include": []
         },
         "attributes": {
-          "include": ["portfolio"]
+          "include": ["portfolio", "clientKey"]
         }
       },
       {
@@ -304,7 +305,7 @@
           "include": []
         },
         "attributes": {
-          "include": ["gopacsEnabled"]
+          "include": ["gopacsEnabled", "gopacsPortfolio", "gopacsClientId", "gopacsClientSecret"]
         }
       },
       {

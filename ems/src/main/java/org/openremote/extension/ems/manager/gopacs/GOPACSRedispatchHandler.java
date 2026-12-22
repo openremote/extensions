@@ -28,6 +28,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.ws.rs.core.Response;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -39,6 +42,7 @@ import org.openremote.container.timer.TimerService;
 import org.openremote.extension.ems.agent.EmsGOPACSAsset;
 import org.openremote.extension.ems.manager.gopacs.dto.AnnouncementDto;
 import org.openremote.extension.ems.manager.gopacs.dto.EanSolvingEffectivityDto;
+import org.openremote.extension.ems.manager.gopacs.dto.TimeSpanDto;
 import org.openremote.manager.asset.AssetProcessingService;
 import org.openremote.manager.asset.AssetStorageService;
 import org.openremote.manager.datapoint.AssetPredictedDatapointService;
@@ -56,7 +60,6 @@ public class GOPACSRedispatchHandler {
 
   private static final Logger LOG = SyslogCategory.getLogger(API, GOPACSRedispatchHandler.class);
 
-  public static final String GOPACS_REDISPATCH_API_KEY = "GOPACS_REDISPATCH_API_KEY";
   public static final String GOPACS_REDISPATCH_URL = "GOPACS_REDISPATCH_URL";
   public static final String DEFAULT_GOPACS_REDISPATCH_URL = "https://idcons.gopacs-services.eu";
   public static final String GOPACS_REDISPATCH_POLL_INTERVAL_MINUTES =
@@ -70,8 +73,40 @@ public class GOPACSRedispatchHandler {
   public static final String BID_STATUS_PENDING_CONFIRMATION = "PENDING_CONFIRMATION";
   public static final String BID_STATUS_CONFIRMED = "CONFIRMED";
 
-  protected record EanEffectivityResult(
-      String matchedCategory, List<EanSolvingEffectivityDto> effectivities) {}
+  /** Effectivity category of EANs whose orders help solve the congestion on neither side. */
+  public static final String EAN_EFFECTIVITY_NONE = "BUY_NONE_SELL_NONE";
+
+  /**
+   * The effectivity categories GOPACS documents for the eansolvingeffectivity endpoint, apart from
+   * {@link #EAN_EFFECTIVITY_NONE}. An order on an EAN in one of these helps on at least one side.
+   */
+  public static final Set<String> EFFECTIVE_CATEGORIES =
+      Set.of(
+          "BUY_MAXIMUM_SELL_NONE",
+          "BUY_VERY_HIGH_SELL_VERY_LOW",
+          "BUY_HIGH_SELL_LOW",
+          "BUY_MODERATE_SELL_MODERATE",
+          "BUY_LOW_SELL_HIGH",
+          "BUY_VERY_LOW_SELL_VERY_HIGH",
+          "BUY_NONE_SELL_MAXIMUM");
+
+  // GOPACS only covers the Dutch grid, so span times are shown in Dutch time whatever zone the
+  // server runs in, matching how the UI shows the timestamp attributes next to them.
+  static final DateTimeFormatter PERIOD_FORMATTER =
+      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.of("Europe/Amsterdam"));
+
+  /** Outcome of the EAN effectivity check for one announcement. */
+  protected sealed interface Effectivity {
+    /** The contracted EAN is in {@code category}. */
+    record Listed(String category, List<EanSolvingEffectivityDto> effectivities)
+        implements Effectivity {}
+
+    /** GOPACS answered, and the contracted EAN is in none of the {@link #EFFECTIVE_CATEGORIES}. */
+    record NotListed() implements Effectivity {}
+
+    /** The check failed, so whether the contracted EAN is listed is unknown. */
+    record Unavailable() implements Effectivity {}
+  }
 
   protected final String contractedEAN;
   protected final String assetId;
@@ -92,6 +127,9 @@ public class GOPACSRedispatchHandler {
   protected final int pollIntervalMinutes;
 
   private static final int MAX_RECORDED_ANNOUNCEMENT_IDS = 10_000;
+
+  /** GOPACS error bodies are short; anything longer is cut off in the log. */
+  private static final int MAX_ERROR_BODY_LENGTH = 500;
 
   private ScheduledFuture<?> pollingFuture;
   private String lastProcessedAnnouncementId;
@@ -114,16 +152,20 @@ public class GOPACSRedispatchHandler {
     }
 
     public GOPACSRedispatchHandler createHandler(
-        String contractedEan, String realm, String assetId) {
-      return new GOPACSRedispatchHandler(contractedEan, realm, assetId, container);
+        String contractedEan, String realm, String assetId, String apiKey) {
+      return new GOPACSRedispatchHandler(contractedEan, realm, assetId, apiKey, container);
     }
   }
 
+  /**
+   * @param apiKey the asset's own API key, see {@link EmsGOPACSAsset#REDISPATCH_API_KEY}.
+   */
   protected GOPACSRedispatchHandler(
-      String contractedEAN, String realm, String assetId, Container container) {
+      String contractedEAN, String realm, String assetId, String apiKey, Container container) {
     this.contractedEAN = contractedEAN;
     this.realm = realm;
     this.assetId = assetId;
+    this.apiKey = apiKey;
 
     this.assetProcessingService = container.getService(AssetProcessingService.class);
     this.assetStorageService = container.getService(AssetStorageService.class);
@@ -132,7 +174,6 @@ public class GOPACSRedispatchHandler {
     this.scheduledExecutorService = container.getScheduledExecutor();
     this.timerService = container.getService(TimerService.class);
 
-    this.apiKey = container.getConfig().get(GOPACS_REDISPATCH_API_KEY);
     // GOPACS recommends to poll 5 or more minutes apart
     String pollIntervalConfig =
         container
@@ -190,14 +231,12 @@ public class GOPACSRedispatchHandler {
     return assetId;
   }
 
+  /** The API key this poller resolves EAN effectivity with. */
+  public String getApiKey() {
+    return apiKey;
+  }
+
   public void startPolling() {
-    if (apiKey == null || apiKey.isBlank()) {
-      LOG.severe(
-          "GOPACS_REDISPATCH_API_KEY not configured; redispatch polling will not start for EAN: "
-              + contractedEAN
-              + " (the API key is required to resolve EAN effectivity per announcement)");
-      return;
-    }
     if (pollingFuture != null && !pollingFuture.isCancelled()) {
       LOG.warning("Polling already active for EAN: " + contractedEAN);
       return;
@@ -266,10 +305,17 @@ public class GOPACSRedispatchHandler {
 
     // The API call already filters by type/state, but re-check defensively in case
     // GOPACS ever returns extras so downstream logic can rely on the invariant.
+    // GOPACS keeps listing announcements as open after their problem period has ended, while its
+    // effectivity endpoint rejects them with HTTP 400 MSG_PROBLEM_NOT_OPEN, so drop those here.
+    // Announcements whose bid validity has ended are dropped too: Distro refuses orders for them,
+    // and the selected announcement would otherwise keep out one that can still be ordered.
+    long now = timerService.getCurrentTimeMillis();
     List<AnnouncementDto> relevant =
         announcements.stream()
             .filter(a -> ANNOUNCEMENT_TYPE_CONGESTIONMANAGEMENT.equals(a.getType()))
             .filter(a -> ANNOUNCEMENT_STATE_OPEN.equals(a.getAnnouncementState()))
+            .filter(a -> !hasEnded(a.getProblemPeriod(), now))
+            .filter(a -> !hasEnded(a.getBidValidityPeriod(), now))
             .toList();
 
     if (relevant.isEmpty()) {
@@ -281,29 +327,53 @@ public class GOPACSRedispatchHandler {
 
     LOG.fine("Found " + relevant.size() + " relevant open announcements for EAN: " + contractedEAN);
 
-    // Check EAN effectivity to find relevant ones
     AnnouncementDto selected = null;
-    String effectivityCategory = null;
-    EanEffectivityResult selectedEffectivity = null;
+    Effectivity.Listed selectedEffectivity = null;
 
-    // Check effectivity for all, find ones where our EAN is listed
-    LOG.fine("Checking EAN effectivity for " + relevant.size() + " announcements");
-    for (AnnouncementDto announcement : relevant) {
-      EanEffectivityResult result = checkEanEffectivity(announcement.getId());
-      if (result != null) {
-        LOG.fine(
-            "EAN "
-                + contractedEAN
-                + " found in category '"
-                + result.matchedCategory()
-                + "' for announcement "
-                + announcement.getId());
-        // Prefer MANDATORY over VOLUNTARY
-        if (selected == null
-            || COMPLIANCE_TYPE_MANDATORY.equals(announcement.getComplianceType())) {
-          selected = announcement;
-          effectivityCategory = result.matchedCategory();
-          selectedEffectivity = result;
+    // Stay with the selected announcement while it is open and still lists our EAN. Our EAN can be
+    // in several open announcements at once, and picking afresh on every poll moved the selection
+    // between them, changing the window an operator confirms an order for.
+    String currentId = gopacsAsset.getRedispatchAnnouncementId().orElse(null);
+    AnnouncementDto current =
+        relevant.stream().filter(a -> a.getId().equals(currentId)).findFirst().orElse(null);
+    if (current != null) {
+      switch (checkEanEffectivity(current.getId())) {
+        case Effectivity.Listed listed -> {
+          selected = current;
+          selectedEffectivity = listed;
+        }
+        case Effectivity.Unavailable unavailable -> {
+          // Same as a failed fetch: keep the current announcement rather than drop it on a hiccup.
+          LOG.fine(
+              "Keeping announcement "
+                  + currentId
+                  + " for EAN "
+                  + contractedEAN
+                  + ": its effectivity could not be checked");
+          return;
+        }
+        case Effectivity.NotListed notListed -> {}
+      }
+    }
+
+    if (selected == null) {
+      LOG.fine("Checking EAN effectivity for " + relevant.size() + " announcements");
+      for (AnnouncementDto announcement : relevant) {
+        if (announcement != current
+            && checkEanEffectivity(announcement.getId()) instanceof Effectivity.Listed listed) {
+          LOG.fine(
+              "EAN "
+                  + contractedEAN
+                  + " found in category '"
+                  + listed.category()
+                  + "' for announcement "
+                  + announcement.getId());
+          // Prefer MANDATORY over VOLUNTARY
+          if (selected == null
+              || COMPLIANCE_TYPE_MANDATORY.equals(announcement.getComplianceType())) {
+            selected = announcement;
+            selectedEffectivity = listed;
+          }
         }
       }
     }
@@ -315,6 +385,7 @@ public class GOPACSRedispatchHandler {
       clearAnnouncementAttributes();
       return;
     }
+    String effectivityCategory = selectedEffectivity.category();
 
     // Check if this is a new announcement
     boolean isNew = !selected.getId().equals(lastProcessedAnnouncementId);
@@ -337,14 +408,11 @@ public class GOPACSRedispatchHandler {
     }
 
     // Update asset attributes with announcement info
-    updateAnnouncementAttributes(selected, effectivityCategory);
+    updateAnnouncementAttributes(selected, selectedEffectivity);
 
     // Record history for new announcements
     if (isNew) {
-      recordAnnouncementHistory(
-          selected,
-          effectivityCategory,
-          selectedEffectivity != null ? selectedEffectivity.effectivities() : null);
+      recordAnnouncementHistory(selected, effectivityCategory, selectedEffectivity.effectivities());
 
       // Store remaining problem profile as predicted data points (MW → kW)
       storeRequestedPowerProfile(selected);
@@ -365,6 +433,11 @@ public class GOPACSRedispatchHandler {
     LOG.fine("Redispatch poll completed for EAN: " + contractedEAN);
   }
 
+  /** Whether {@code period} has ended; a period without an end has not. */
+  private static boolean hasEnded(TimeSpanDto period, long now) {
+    return period != null && period.getEndTime() != null && period.getEndTime() <= now;
+  }
+
   /**
    * Returns the fetched announcements, an empty list if the API confirms there are none, or {@code
    * null} if the fetch itself failed (HTTP error / exception). The caller uses the null sentinel to
@@ -379,7 +452,7 @@ public class GOPACSRedispatchHandler {
         LOG.fine("GOPACS announcements found: " + body);
         return objectMapper.readValue(body, new TypeReference<>() {});
       }
-      LOG.warning("Failed to fetch announcements: HTTP " + response.getStatus());
+      LOG.warning("Failed to fetch announcements: " + describeError(response));
       return null;
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error fetching announcements for EAN: " + contractedEAN, e);
@@ -387,7 +460,7 @@ public class GOPACSRedispatchHandler {
     }
   }
 
-  protected EanEffectivityResult checkEanEffectivity(String announcementId) {
+  protected Effectivity checkEanEffectivity(String announcementId) {
     LOG.fine(
         "Checking EAN effectivity for announcement "
             + announcementId
@@ -398,42 +471,146 @@ public class GOPACSRedispatchHandler {
       if (response.getStatus() == 200) {
         String body = response.readEntity(String.class);
         LOG.fine("Fetched EAN solving effectivity: " + body);
-        List<EanSolvingEffectivityDto> effectivities =
-            objectMapper.readValue(body, new TypeReference<>() {});
-
-        for (EanSolvingEffectivityDto effectivity : effectivities) {
-          if (effectivity.getEansByCategory() != null) {
-            LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
-            for (Map.Entry<String, Set<String>> entry :
-                effectivity.getEansByCategory().entrySet()) {
-              if (entry.getValue() != null && entry.getValue().contains(contractedEAN)) {
-                LOG.fine("EAN " + contractedEAN + " found in category '" + entry.getKey() + "'");
-                return new EanEffectivityResult(entry.getKey(), effectivities);
-              }
-            }
-          }
-        }
-        LOG.fine("EAN " + contractedEAN + " not found in any effectivity category");
-      } else {
-        LOG.warning(
-            "Failed to fetch EAN effectivity for announcement "
-                + announcementId
-                + ": HTTP "
-                + response.getStatus());
+        return effectivityOf(contractedEAN, objectMapper.readValue(body, new TypeReference<>() {}));
       }
+      LOG.warning(
+          "Failed to fetch EAN effectivity for announcement "
+              + announcementId
+              + ": "
+              + describeError(response));
     } catch (Exception e) {
       LOG.log(Level.SEVERE, "Error checking EAN effectivity for announcement " + announcementId, e);
     }
-    return null;
+    return new Effectivity.Unavailable();
+  }
+
+  /**
+   * Finds the first of the {@link #EFFECTIVE_CATEGORIES} GOPACS lists {@code ean} under, in time
+   * order. Any other category counts as not listed: {@link #EAN_EFFECTIVITY_NONE} because an order
+   * on the EAN would not help on either side, and an unknown category because what it means is
+   * unknown.
+   */
+  static Effectivity effectivityOf(String ean, List<EanSolvingEffectivityDto> effectivities) {
+    for (EanSolvingEffectivityDto effectivity : sortedByStart(effectivities)) {
+      if (effectivity.getEansByCategory() == null) {
+        continue;
+      }
+      LOG.fine("Effectivity categories: " + effectivity.getEansByCategory().keySet());
+      for (Map.Entry<String, Set<String>> entry : effectivity.getEansByCategory().entrySet()) {
+        if (entry.getValue() == null || !entry.getValue().contains(ean)) {
+          continue;
+        }
+        if (EFFECTIVE_CATEGORIES.contains(entry.getKey())) {
+          LOG.fine("EAN " + ean + " found in category '" + entry.getKey() + "'");
+          return new Effectivity.Listed(entry.getKey(), effectivities);
+        }
+        if (!EAN_EFFECTIVITY_NONE.equals(entry.getKey())) {
+          LOG.warning(
+              "EAN "
+                  + ean
+                  + " found in unknown GOPACS effectivity category '"
+                  + entry.getKey()
+                  + "'");
+        }
+      }
+    }
+    LOG.fine("EAN " + ean + " not found in any effective category");
+    return new Effectivity.NotListed();
+  }
+
+  /** The category the span lists {@code ean} under, or null when it does not list the EAN. */
+  private static String categoryOf(String ean, EanSolvingEffectivityDto span) {
+    if (span.getEansByCategory() == null) {
+      return null;
+    }
+    return span.getEansByCategory().entrySet().stream()
+        .filter(entry -> entry.getValue() != null && entry.getValue().contains(ean))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElse(null);
+  }
+
+  /** The spans in time order; spans without times come first. */
+  private static List<EanSolvingEffectivityDto> sortedByStart(
+      List<EanSolvingEffectivityDto> effectivities) {
+    return effectivities.stream()
+        .sorted(
+            Comparator.comparing(
+                GOPACSRedispatchHandler::startOf, Comparator.nullsFirst(Comparator.naturalOrder())))
+        .toList();
+  }
+
+  /** The span's times, or null when GOPACS left the start or end out. */
+  private static TimeSpanDto timesOf(EanSolvingEffectivityDto span) {
+    TimeSpanDto during = span.getDuring();
+    return during == null || during.getStartTime() == null || during.getEndTime() == null
+        ? null
+        : during;
+  }
+
+  private static Long startOf(EanSolvingEffectivityDto span) {
+    TimeSpanDto during = timesOf(span);
+    return during == null ? null : during.getStartTime();
+  }
+
+  /**
+   * One line per time span GOPACS returned, in time order, with the category {@code ean} is in
+   * during that span, for example {@code 2026-12-16 14:00 - 2026-12-16 15:00: BUY_LOW_SELL_HIGH}.
+   * Spans that do not list the EAN are left out, and so are the times of a span that has none.
+   *
+   * @return the lines, or null when no span lists the EAN.
+   */
+  static String describePeriods(String ean, List<EanSolvingEffectivityDto> effectivities) {
+    StringJoiner lines = new StringJoiner("\n");
+    for (EanSolvingEffectivityDto span : sortedByStart(effectivities)) {
+      String category = categoryOf(ean, span);
+      if (category != null) {
+        lines.add(describeTimes(timesOf(span)) + category);
+      }
+    }
+    return lines.length() == 0 ? null : lines.toString();
+  }
+
+  private static String describeTimes(TimeSpanDto during) {
+    if (during == null) {
+      return "";
+    }
+    return PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getStartTime()))
+        + " - "
+        + PERIOD_FORMATTER.format(Instant.ofEpochMilli(during.getEndTime()))
+        + ": ";
+  }
+
+  /**
+   * The HTTP status and the start of the error body GOPACS sent. The body is left out when it is
+   * empty or cannot be read, so the status is always logged.
+   */
+  static String describeError(Response response) {
+    String body = null;
+    try {
+      body = response.readEntity(String.class);
+    } catch (RuntimeException ignored) {
+      // No entity stream or already consumed: the status alone has to do.
+    }
+    if (body == null || body.isBlank()) {
+      return "HTTP " + response.getStatus();
+    }
+    body = body.strip();
+    return "HTTP "
+        + response.getStatus()
+        + ": "
+        + (body.length() > MAX_ERROR_BODY_LENGTH
+            ? body.substring(0, MAX_ERROR_BODY_LENGTH) + "..."
+            : body);
   }
 
   protected void updateAnnouncementAttributes(
-      AnnouncementDto announcement, String effectivityCategory) {
+      AnnouncementDto announcement, Effectivity.Listed effectivity) {
     LOG.fine(
         "Updating announcement attributes for announcement "
             + announcement.getId()
             + ", effectivity="
-            + effectivityCategory);
+            + effectivity.category());
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_ANNOUNCEMENT_ID.getName(), announcement.getId());
     sendAttributeEvent(
         EmsGOPACSAsset.REDISPATCH_COMPLIANCE_TYPE.getName(), announcement.getComplianceType());
@@ -466,7 +643,10 @@ public class GOPACSRedispatchHandler {
       sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_VALIDITY_END.getName(), null);
     }
 
-    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), effectivityCategory);
+    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), effectivity.category());
+    sendAttributeEvent(
+        EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY_PERIODS.getName(),
+        describePeriods(contractedEAN, effectivity.effectivities()));
   }
 
   protected void clearAnnouncementAttributes() {
@@ -493,6 +673,7 @@ public class GOPACSRedispatchHandler {
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_END_TIME.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_VALIDITY_END.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY.getName(), null);
+    sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_EAN_EFFECTIVITY_PERIODS.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_BUY.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_REQUEST_AREA_SELL.getName(), null);
     sendAttributeEvent(EmsGOPACSAsset.REDISPATCH_BID_STATUS.getName(), BID_STATUS_NONE);

@@ -34,8 +34,19 @@ import org.openremote.model.value.ValueType.ObjectMap;
 @Entity
 public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
 
+  /**
+   * Portfolio the day-ahead forecast is submitted under: the Distro portfolio followed by the
+   * subportfolio, e.g. {@code slimstrandnet_telemetry_ami}.
+   */
   public static final AttributeDescriptor<String> PORTFOLIO =
       new AttributeDescriptor<>("portfolio", ValueType.TEXT);
+
+  /**
+   * Client key for the day-ahead API, sent as the {@code x-client-key} header. Per asset, so each
+   * realm brings its own Distro client.
+   */
+  public static final AttributeDescriptor<String> CLIENT_KEY =
+      new AttributeDescriptor<>("clientKey", ValueType.TEXT, new MetaItem<>(MetaItemType.SECRET));
 
   /** When the last run that submitted at least one market day finished. */
   public static final AttributeDescriptor<Long> LAST_SUBMISSION =
@@ -51,6 +62,21 @@ public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
 
   public static final AttributeDescriptor<Boolean> GOPACS_ENABLED =
       new AttributeDescriptor<>("gopacsEnabled", ValueType.BOOLEAN);
+
+  /**
+   * Portfolio GOPACS orders are placed under: the Distro portfolio alone, e.g. {@code
+   * slimstrandnet}, as Distro identifies the entities within it by EAN.
+   */
+  public static final AttributeDescriptor<String> GOPACS_PORTFOLIO =
+      new AttributeDescriptor<>("gopacsPortfolio", ValueType.TEXT);
+
+  /** OAuth client ID for the GOPACS Connector API, provided by Distro. */
+  public static final AttributeDescriptor<String> GOPACS_CLIENT_ID =
+      new AttributeDescriptor<>("gopacsClientId", ValueType.TEXT);
+
+  public static final AttributeDescriptor<String> GOPACS_CLIENT_SECRET =
+      new AttributeDescriptor<>(
+          "gopacsClientSecret", ValueType.TEXT, new MetaItem<>(MetaItemType.SECRET));
 
   // --- GOPACS orders: announcement inputs, copied from the EmsGOPACSAsset with the same parent ---
 
@@ -155,10 +181,31 @@ public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
     getAttributes().getOrCreate(PORTFOLIO).setValue(portfolio);
   }
 
+  public Optional<String> getClientKey() {
+    return getAttributes().getValue(CLIENT_KEY);
+  }
+
+  public EmsDistroEnergyAsset setClientKey(String clientKey) {
+    getAttributes().getOrCreate(CLIENT_KEY).setValue(clientKey);
+    return this;
+  }
+
   // --- GOPACS getters ---
 
   public Optional<Boolean> getGopacsEnabled() {
     return getAttributes().getValue(GOPACS_ENABLED);
+  }
+
+  public Optional<String> getGopacsPortfolio() {
+    return getAttributes().getValue(GOPACS_PORTFOLIO);
+  }
+
+  public Optional<String> getGopacsClientId() {
+    return getAttributes().getValue(GOPACS_CLIENT_ID);
+  }
+
+  public Optional<String> getGopacsClientSecret() {
+    return getAttributes().getValue(GOPACS_CLIENT_SECRET);
   }
 
   public Optional<String> getGopacsEan() {
@@ -205,6 +252,21 @@ public class EmsDistroEnergyAsset extends Asset<EmsDistroEnergyAsset> {
 
   public EmsDistroEnergyAsset setGopacsEnabled(Boolean enabled) {
     getAttributes().getOrCreate(GOPACS_ENABLED).setValue(enabled);
+    return this;
+  }
+
+  public EmsDistroEnergyAsset setGopacsPortfolio(String portfolio) {
+    getAttributes().getOrCreate(GOPACS_PORTFOLIO).setValue(portfolio);
+    return this;
+  }
+
+  public EmsDistroEnergyAsset setGopacsClientId(String clientId) {
+    getAttributes().getOrCreate(GOPACS_CLIENT_ID).setValue(clientId);
+    return this;
+  }
+
+  public EmsDistroEnergyAsset setGopacsClientSecret(String clientSecret) {
+    getAttributes().getOrCreate(GOPACS_CLIENT_SECRET).setValue(clientSecret);
     return this;
   }
 

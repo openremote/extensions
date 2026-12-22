@@ -53,7 +53,7 @@ class DistroEnergyHandlerStatusTest extends Specification {
       getNow() >> { Instant.ofEpochMilli(now) }
     }
     container = Stub(Container) {
-      getConfig() >> [(DistroEnergyHandler.DISTRO_ENERGY_CLIENT_KEY): "test-key"]
+      getConfig() >> [:]
       getService(TimerService) >> timerService
       getScheduledExecutor() >> Stub(ScheduledExecutorService)
       getService(AssetPredictedDatapointService) >> Stub(AssetPredictedDatapointService)
@@ -142,7 +142,7 @@ class DistroEnergyHandlerStatusTest extends Specification {
     final List<LocalDate> marketDates = []
 
     FixedHorizonHandler(int horizonDays, Container container) {
-      super(ASSET_ID, new AttributeRef("parent", "powerNet"), "portfolio-a", container)
+      super(ASSET_ID, new AttributeRef("parent", "powerNet"), "portfolio-a", "test-key", container)
       this.horizonDays = horizonDays
     }
 

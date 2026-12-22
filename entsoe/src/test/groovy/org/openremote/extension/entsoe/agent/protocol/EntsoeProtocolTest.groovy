@@ -19,6 +19,7 @@
 package org.openremote.extension.entsoe.agent.protocol
 
 import jakarta.validation.Validation
+import jakarta.ws.rs.ProcessingException
 import jakarta.ws.rs.client.ClientRequestContext
 import jakarta.ws.rs.client.ClientRequestFilter
 import jakarta.ws.rs.core.MediaType
@@ -27,6 +28,7 @@ import org.openremote.container.timer.TimerService
 import org.openremote.manager.agent.AgentService
 import org.openremote.manager.asset.AssetStorageService
 import org.openremote.manager.datapoint.AssetPredictedDatapointService
+import org.openremote.model.util.ValueUtil
 import org.openremote.model.asset.agent.ConnectionStatus
 import org.openremote.model.asset.impl.ThingAsset
 import org.openremote.model.attribute.Attribute
@@ -45,6 +47,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
 
 import static org.openremote.model.Constants.MASTER_REALM
 import static org.openremote.model.value.MetaItemType.AGENT_LINK
@@ -55,12 +60,14 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
   private static final String DATASET_START = "2026-02-16T23:00:00.000Z"
   private static final String BEFORE_DATASET_START = "2026-02-16T22:00:00.000Z"
 
+  private static final String SEQUENCE_PARAMETER = "classificationSequence_AttributeInstanceComponent.position"
+
   @Shared
   Map<String, Integer> requestCountByZone = [:].withDefault { 0 }
   @Shared
   def validator = Validation.buildDefaultValidatorFactory().validator
   @Shared
-  List<Map<String, String>> requestLog = Collections.synchronizedList(new ArrayList<>())
+  List<Map<String, Object>> requestLog = Collections.synchronizedList(new ArrayList<>())
 
   @Shared
   def mockServer = new ClientRequestFilter() {
@@ -83,11 +90,35 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         requestLog.add([
           zone : queryParams["in_Domain"],
           periodStart: queryParams["periodStart"],
-          periodEnd : queryParams["periodEnd"]
+          periodEnd : queryParams["periodEnd"],
+          outDomain: queryParams["out_Domain"],
+          documentType: queryParams["documentType"],
+          contractType: queryParams["contract_MarketAgreement.type"],
+          sequencePresent: queryParams.containsKey(SEQUENCE_PARAMETER),
+          sequence: queryParams[SEQUENCE_PARAMETER],
+          sequenceCount: requestUri.query.split("&").count {
+            it.split("=", 2)[0] == SEQUENCE_PARAMETER
+          }
         ])
 
-        def content
-        if (zone == "10YBE----------2") {
+        String content
+        if (zone == "10Y1001A1001A82H") {
+          def price = queryParams[SEQUENCE_PARAMETER] == "1" ? "101.11" :
+                  queryParams[SEQUENCE_PARAMETER] == "2" ? "202.22" : "303.33"
+          content = """<?xml version="1.0" encoding="utf-8"?>
+<Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
+  <type>A44</type>
+  <TimeSeries>
+    <curveType>A01</curveType>
+    <Period>
+      <timeInterval><start>2026-02-16T23:00Z</start><end>2026-02-16T23:15Z</end></timeInterval>
+      <resolution>PT15M</resolution>
+      <Point><position>1</position><price.amount>${price}</price.amount></Point>
+    </Period>
+  </TimeSeries>
+</Publication_MarketDocument>
+"""
+        } else if (zone == "10YBE----------2") {
           content = '''<?xml version="1.0" encoding="utf-8"?>
 <Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
   <mRID>68f443af488b4a0a9c4442bddd8c59c0</mRID>
@@ -342,12 +373,74 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     }
   }
 
+  def "ENTSO-E client applies the read timeout for setting #setting"() {
+    given:
+    def config = setting == null ? [:] : [OR_ENTSOE_READ_TIMEOUT_MILLIS: setting]
+    def client = EntsoeProtocol.createEntsoeClient(config)
+    def requestConfig = client.httpEngine().httpClient.config
+
+    expect:
+    requestConfig.socketTimeout == expectedMillis
+    requestConfig.connectTimeout == 10_000
+    requestConfig.connectionRequestTimeout == 5_000
+
+    cleanup:
+    client?.close()
+
+    where:
+    setting | expectedMillis
+    "30000" | 30_000
+    null | 10_000
+    "invalid" | 10_000
+    "0" | 10_000
+    "-1" | 10_000
+    "2147483648" | 10_000
+  }
+
+  def "read timeout warning identifies the ENTSO-E request and its setting"() {
+    given:
+    def protocol = new EntsoeProtocol(new EntsoeAgent().setSecurityToken("test-token"))
+    protocol.timerService = Stub(TimerService) {
+      getNow() >> Instant.parse(DATASET_START)
+    }
+    EntsoeProtocol.initClient([:])
+    EntsoeProtocol.client.get().register({ ClientRequestContext ignored ->
+      throw new ProcessingException(new SocketTimeoutException("Read timed out"))
+    } as ClientRequestFilter)
+    List<LogRecord> warnings = []
+    def handler = Stub(Handler) {
+      publish(_ as LogRecord) >> { LogRecord record ->
+        if (record.level == Level.WARNING) {
+          warnings.add(record)
+        }
+      }
+    }
+    EntsoeProtocol.LOG.addHandler(handler)
+
+    when:
+    def healthy = protocol.healthCheck()
+    def document = protocol.fetchPricingInformation(protocol.buildApiUrl("10YBE----------2", null))
+
+    then:
+    !healthy
+    document == null
+    warnings*.message == [
+      "ENTSO-E health check timed out waiting for response data. Configure the read timeout with OR_ENTSOE_READ_TIMEOUT_MILLIS.",
+      "ENTSO-E price document request timed out waiting for response data. Configure the read timeout with OR_ENTSOE_READ_TIMEOUT_MILLIS."
+    ]
+    warnings.every { it.thrown == null }
+
+    cleanup:
+    EntsoeProtocol.LOG.removeHandler(handler)
+    closeClient()
+  }
+
   def "ENTSO-E integration test writes predicted datapoints from publication document"() {
     given: "the container environment is started"
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -434,7 +527,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -511,7 +604,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -600,13 +693,13 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     closeClient()
   }
 
-  def "ENTSO-E integration test fetches a shared zone only once per polling cycle"() {
+  def "one zone request supplies both default per-MWh and per-kWh predictions"() {
     given: "the container environment is started"
     requestCountByZone.clear()
     requestLog.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -638,6 +731,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     link1.setZone("10YBE----------2")
     def link2 = new EntsoeAgentLink(agent.id)
     link2.setZone("10YBE----------2")
+    link2.setPriceUnit(EntsoeAgentLink.PriceUnit.KWH)
 
     asset = new ThingAsset("Shared Zone Energy Price Asset")
             .setRealm(MASTER_REALM)
@@ -676,11 +770,12 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
 
       assert datapointsOne.size() == 96
       assert datapointsTwo.size() == 96
+      assert datapointsOne.first().value == 73.24G
+      assert datapointsTwo.first().value == 0.07324G
+      assert datapointsOne*.timestamp == datapointsTwo*.timestamp
       assert datapointsOne.collect {
-        [it.timestamp, it.value]
-      } == datapointsTwo.collect {
-        [it.timestamp, it.value]
-      }
+        (it.value as BigDecimal).movePointLeft(3)
+      } == datapointsTwo*.value
 
       assert requestLog.count { it.zone == "10YBE----------2" } == 1
     }
@@ -695,12 +790,162 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     closeClient()
   }
 
+  def "ENTSO-E link classification sequence is optional and survives setting and clearing"() {
+    given:
+    def link = ValueUtil.JSON.readValue('{"type":"EntsoeAgentLink","id":"agent-id","zone":"10Y1001A1001A82H"}', EntsoeAgentLink)
+
+    expect:
+    link.classificationSequence == null
+    validator.validate(link).isEmpty()
+
+    when:
+    link.setClassificationSequence(1)
+    def restored = ValueUtil.JSON.readValue(ValueUtil.JSON.writeValueAsString(link), EntsoeAgentLink)
+
+    then:
+    restored.classificationSequence == 1
+    restored.zone == link.zone
+
+    when:
+    restored.setClassificationSequence(null)
+    restored = ValueUtil.JSON.readValue(ValueUtil.JSON.writeValueAsString(restored), EntsoeAgentLink)
+    def schema = ValueUtil.getSchema(EntsoeAgentLink)
+
+    then:
+    restored.classificationSequence == null
+    schema.path("properties").has("classificationSequence")
+    schema.path("properties").path("classificationSequence").path("type").asText() == "integer"
+    !schema.path("required").any { it.asText() == "classificationSequence" }
+    !schema.path("properties").path("classificationSequence").has("default")
+  }
+
+  def "ENTSO-E link classification sequence validates positive integers"() {
+    expect:
+    validator.validate(new EntsoeAgentLink("agent-id").setZone("10Y1001A1001A82H")
+            .setClassificationSequence(sequence)).isEmpty() == valid
+
+    where:
+    sequence | valid
+    null     | true
+    1        | true
+    2        | true
+    0        | false
+    -1       | false
+  }
+
+  def "ENTSO-E polls each zone and auction once and routes predictions to matching links"() {
+    given:
+    requestLog.clear()
+    def conditions = new PollingConditions(timeout: 10, delay: 0.2)
+    EntsoeProtocol.initClient([:])
+    EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
+    def container = startContainer(defaultConfig(), defaultServices())
+    setPseudoClock(BEFORE_DATASET_START)
+    def storage = container.getService(AssetStorageService)
+    def agents = container.getService(AgentService)
+    def predictions = container.getService(AssetPredictedDatapointService)
+    EntsoeAgent agent = null
+    ThingAsset asset = null
+    def configurations = [
+      coupledOne: ["10Y1001A1001A82H", 1, 101.11G],
+      coupledTwo: ["10Y1001A1001A82H", 1, 101.11G],
+      exaa: ["10Y1001A1001A82H", 2, 202.22G],
+      unfiltered: ["10Y1001A1001A82H", null, 303.33G],
+      belgium: ["10YBE----------2", null, 73.24G],
+      netherlands: ["10YNL----------L", null, 81.11G]
+    ]
+
+    when:
+    agent = storage.merge(new EntsoeAgent("Auction Agent").setRealm(MASTER_REALM).setSecurityToken("test-token"))
+
+    then: "startup probes Belgium without a sequence"
+    conditions.eventually {
+      assert agents.getAgent(agent.id).getAgentStatus().orElse(null) == ConnectionStatus.CONNECTED
+      assert requestLog.size() == 1
+      assert requestLog[0].zone == "10YBE----------2"
+      assert !requestLog[0].sequencePresent
+      assert requestLog[0].sequenceCount == 0
+    }
+
+    when:
+    asset = new ThingAsset("Auction Prices").setRealm(MASTER_REALM)
+    configurations.each { name, config ->
+      asset.addOrReplaceAttributes(new Attribute<>(name, NUMBER).addOrReplaceMeta(new MetaItem<>(AGENT_LINK,
+              new EntsoeAgentLink(agent.id).setZone(config[0]).setClassificationSequence(config[1]))))
+    }
+    asset = storage.merge(asset)
+    def protocol = (EntsoeProtocol) agents.getProtocolInstance(agent.id)
+
+    then:
+    conditions.eventually {
+      assert protocol.getLinkedAttributes().size() == configurations.size()
+    }
+
+    when: "one poll runs with the pseudo clock held before the prediction window"
+    requestLog.clear()
+    protocol.updateAllLinkedAttributes()
+
+    then:
+    requestLog.size() == 5
+    requestLog.every {
+      it.documentType == "A44" && it.contractType == "A01" && it.outDomain == it.zone
+    }
+    requestLog.every { it.periodStart == "202602162200" && it.periodEnd == "202602172200" }
+    requestLog.count {
+      it.zone == "10Y1001A1001A82H" && it.sequence == "1" && it.sequenceCount == 1
+    } == 1
+    requestLog.count {
+      it.zone == "10Y1001A1001A82H" && it.sequence == "2" && it.sequenceCount == 1
+    } == 1
+    ["10Y1001A1001A82H", "10YBE----------2", "10YNL----------L"].every { zone ->
+      requestLog.count { it.zone == zone && !it.sequencePresent && it.sequenceCount == 0 } == 1
+    }
+    conditions.eventually {
+      configurations.each { name, config ->
+        def points = predictions.getDatapoints(new AttributeRef(asset.id, name))
+        assert points.find {
+          it.timestamp == Instant.parse(DATASET_START).toEpochMilli()
+        }.value == config[2]
+      }
+    }
+
+    when: "a saved filtered link is cleared"
+    asset.getAttribute("coupledOne").get().addOrReplaceMeta(new MetaItem<>(AGENT_LINK,
+            new EntsoeAgentLink(agent.id).setZone("10Y1001A1001A82H").setClassificationSequence(null)))
+    asset = storage.merge(asset)
+
+    then:
+    conditions.eventually {
+      def linked = protocol.getLinkedAttributes().get(new AttributeRef(asset.id, "coupledOne"))
+      assert agent.getAgentLink(linked).classificationSequence == null
+    }
+
+    when:
+    requestLog.clear()
+    protocol.updateAllLinkedAttributes()
+
+    then:
+    requestLog.size() == 5
+    requestLog.count { it.zone == "10Y1001A1001A82H" && !it.sequencePresent } == 1
+    conditions.eventually {
+      assert predictions.getDatapoints(new AttributeRef(asset.id, "coupledOne"))
+      .find { it.timestamp == Instant.parse(DATASET_START).toEpochMilli() }.value == 303.33G
+      assert predictions.getDatapoints(new AttributeRef(asset.id, "coupledTwo"))
+      .find { it.timestamp == Instant.parse(DATASET_START).toEpochMilli() }.value == 101.11G
+    }
+
+    cleanup:
+    if (asset?.id) storage.delete([asset.id])
+    if (agent?.id) storage.delete([agent.id])
+    closeClient()
+  }
+
   def "ENTSO-E integration test keeps existing predicted datapoints when subsequent poll fetch fails"() {
     given: "the container environment is started"
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -800,6 +1045,8 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def asset = assetStorageService.merge(new ThingAsset("Unavailable Price Asset")
             .setRealm(MASTER_REALM).addOrReplaceAttributes(attribute))
     def ref = new AttributeRef(asset.id, attribute.name)
+    attribute.addOrReplaceMeta(new MetaItem<>(AGENT_LINK,
+            new EntsoeAgentLink().setPriceUnit(EntsoeAgentLink.PriceUnit.KWH)))
     def linkedAttributes = [new AbstractMap.SimpleEntry<>(ref, attribute)]
     def start = Instant.parse(DATASET_START)
     def timestamp = { long offset -> start.plusSeconds(offset).toEpochMilli() }
@@ -823,7 +1070,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         [it.timestamp, it.value as BigDecimal]
       }
     }
-    def initialPoints = [[1, 80], [2, 81], [3, 82], [4, 83]]
+    def initialPoints = [[1, -4.25], [2, 0], [3, 82], [4, 83]]
     predictionService.updateValues(ref.id, ref.name, [
       new ValueDatapoint<>(timestamp(-900), 70G),
       new ValueDatapoint<>(timestamp(3600), 100G)
@@ -832,13 +1079,13 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def expectedTimes = [-900, 0, 900, 1800, 2700, 3600].collect { timestamp(it) }
 
     expect: "the initial prices are persisted"
-    snapshot() == [expectedTimes, [70G, 80G, 81G, 82G, 83G, 100G]].transpose()
+    snapshot() == [expectedTimes, [70G, -0.00425G, 0G, 0.082G, 0.083G, 100G]].transpose()
 
     when: "a subsequent publication explicitly marks middle intervals unavailable"
     protocol.applyPricingInformation("test-zone", document(unavailablePoints), linkedAttributes)
 
     then: "null values replace stale prices, preserving values outside the period"
-    snapshot() == [expectedTimes, [70G, 80G, null, null, 90G, 100G]].transpose()
+    snapshot() == [expectedTimes, [70G, 0.08G, null, null, 0.09G, 100G]].transpose()
 
     when: "the whole period becomes unavailable"
     protocol.applyPricingInformation("test-zone", document(allUnavailablePoints), linkedAttributes)
@@ -850,7 +1097,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     protocol.applyPricingInformation("test-zone", document(initialPoints), linkedAttributes)
 
     then: "prices replace the unavailable values"
-    snapshot() == [expectedTimes, [70G, 80G, 81G, 82G, 83G, 100G]].transpose()
+    snapshot() == [expectedTimes, [70G, -0.00425G, 0G, 0.082G, 0.083G, 100G]].transpose()
 
     cleanup:
     if (asset?.id) {
@@ -910,6 +1157,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def attribute = new Attribute<>("energyPrice", NUMBER)
     def asset = assetStorageService.merge(new ThingAsset("Period Gap Asset")
             .setRealm(MASTER_REALM).addOrReplaceAttributes(attribute))
+    attribute.addOrReplaceMeta(new MetaItem<>(AGENT_LINK, new EntsoeAgentLink()))
     def ref = new AttributeRef(asset.id, attribute.name)
     def timestamp = { long offset -> start.plusSeconds(offset).toEpochMilli() }
     def offsets = [-900, 0, 900, 1200, 1800, 2700, 3600, 4500]
@@ -949,6 +1197,12 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         break
       case "unsupported series":
         extraSeries = "<TimeSeries><curveType>A99</curveType>${period(900, 2700, "PT30M", 999)}</TimeSeries>"
+        break
+      case "unsupported price unit":
+      case "blank price unit":
+        def unit = scenario == "blank price unit" ? " " : "KWH"
+        extraSeries = "<TimeSeries><price_Measure_Unit.name>${unit}</price_Measure_Unit.name>" +
+                "${period(900, 2700, "PT30M", 999)}</TimeSeries>"
         break
       case "empty series":
         extraSeries = "<TimeSeries><curveType>A03</curveType></TimeSeries>"
@@ -1006,6 +1260,8 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
         [type, "invalid timing", -900, []],
         [type, "empty period", -900, []],
         [type, "unsupported series", -900, []],
+        [type, "unsupported price unit", -900, []],
+        [type, "blank price unit", -900, []],
         [type, "empty series", -900, []]
       ]
     }
@@ -1016,7 +1272,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1087,7 +1343,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1158,7 +1414,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1221,7 +1477,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     requestCountByZone.clear()
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)
@@ -1298,6 +1554,23 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     closeClient()
   }
 
+  def "the agent link schema and stored links use the same price unit choices"() {
+    given:
+    ValueUtil.initialise(null)
+    def schema = ValueUtil.getSchema(EntsoeAgentLink)
+    def unitChoices = schema.findValue("priceUnit").get("enum")
+
+    expect:
+    unitChoices.collect { it.asText() } as Set == ["MWh", "kWh"] as Set
+    ValueUtil.parse('{"type":"EntsoeAgentLink"}', EntsoeAgentLink).get().priceUnit == EntsoeAgentLink.PriceUnit.MWH
+    [MWh: EntsoeAgentLink.PriceUnit.MWH, kWh: EntsoeAgentLink.PriceUnit.KWH].each { label, unit ->
+      def link = new EntsoeAgentLink("test-agent").setPriceUnit(unit)
+      def stored = ValueUtil.JSON.valueToTree(link)
+      assert stored.get("priceUnit").asText() == label
+      assert ValueUtil.JSON.treeToValue(stored, EntsoeAgentLink).priceUnit == unit
+    }
+  }
+
   def "ENTSO-E agent link validates zone against EIC regex pattern"() {
     given: "an ENTSO-E agent link"
     def link = new EntsoeAgentLink("agent-id")
@@ -1328,7 +1601,7 @@ class EntsoeProtocolTest extends Specification implements ManagerContainerTrait 
     def conditions = new PollingConditions(timeout: 10, delay: 0.2)
     def periodFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmm").withZone(ZoneId.of("UTC"))
 
-    EntsoeProtocol.initClient()
+    EntsoeProtocol.initClient([:])
 
     if (!EntsoeProtocol.client.get().configuration.isRegistered(mockServer)) {
       EntsoeProtocol.client.get().register(mockServer, Integer.MAX_VALUE)

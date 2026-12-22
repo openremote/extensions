@@ -98,7 +98,7 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
   @Shared
   String dsoPublicKeyB64
   @Shared
-  File privateKeyFile
+  String privateKey
   @Shared
   Container runningContainer
   GOPACSHandler handler
@@ -112,17 +112,13 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
     dsoPublicKeyB64 = Base64.encoder.encodeToString(dso.publicKey.asBytes)
 
     KeyPair agr = lazySodium.cryptoSignKeypair()
-    privateKeyFile = File.createTempFile("gopacs-agr-private-key", ".txt")
-    privateKeyFile.text = Base64.encoder.encodeToString(agr.secretKey.asBytes)
+    privateKey = Base64.encoder.encodeToString(agr.secretKey.asBytes)
 
     wireMock = new WireMockServer(0)
     wireMock.start()
 
     String base = "http://127.0.0.1:${wireMock.port()}"
     def config = defaultConfig() << [
-      (GOPACSHandler.GOPACS_CLIENT_ID) : "test-client",
-      (GOPACSHandler.GOPACS_CLIENT_SECRET) : "test-secret",
-      (GOPACSHandler.GOPACS_PRIVATE_KEY_FILE) : privateKeyFile.absolutePath,
       (GOPACSHandler.GOPACS_OAUTH2_URL) : base + OAUTH_PATH,
       (GOPACSHandler.GOPACS_PARTICIPANT_URL) : base,
       (GOPACSHandler.GOPACS_BROKER_URL) : base,
@@ -137,7 +133,6 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
   def cleanupSpec() {
     stopContainer()
     wireMock?.stop()
-    privateKeyFile?.delete()
   }
 
   def setup() {
@@ -147,7 +142,8 @@ class GOPACSHandlerHttpTest extends Specification implements ManagerContainerTra
     stubBrokerAccepts()
 
     // Each feature gets its own OAuth client, participant cache, and scheduled replies.
-    handler = new GOPACSHandler(CONTRACTED_EAN, MASTER_REALM, ASSET_ID, runningContainer)
+    handler = new GOPACSHandler(CONTRACTED_EAN, MASTER_REALM, ASSET_ID,
+            new GOPACSHandler.Credentials("test-client", "test-secret", privateKey), runningContainer)
     handler.deploy()
   }
 
