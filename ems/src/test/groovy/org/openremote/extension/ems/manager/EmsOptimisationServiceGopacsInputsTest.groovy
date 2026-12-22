@@ -22,7 +22,6 @@ import org.apache.camel.impl.DefaultCamelContext
 import org.openremote.container.message.MessageBrokerService
 import org.openremote.extension.ems.agent.EmsDistroEnergyAsset
 import org.openremote.extension.ems.agent.EmsGOPACSAsset
-import org.openremote.extension.ems.manager.gopacs.GOPACSHandler
 import org.openremote.manager.asset.AssetProcessingService
 import org.openremote.manager.asset.AssetStorageService
 import org.openremote.manager.event.ClientEventService
@@ -142,10 +141,6 @@ class EmsOptimisationServiceGopacsInputsTest extends Specification {
     def distro = distroAsset()
     distro.attributes.getOrCreate(EmsDistroEnergyAsset.GOPACS_ANNOUNCEMENT_ID).setValue("stale")
     storedAssets << gopacsAsset() << distro
-    def handler = Stub(GOPACSHandler, constructorArgs: [EAN, "master", GOPACS_ID, null, null, null, null, "test-key"])
-    service.gopacsHandlerFactory = Stub(GOPACSHandler.Factory, constructorArgs: [null]) {
-      createHandler(EAN, _, GOPACS_ID) >> handler
-    }
     attributeRouteReady = false
 
     when:
