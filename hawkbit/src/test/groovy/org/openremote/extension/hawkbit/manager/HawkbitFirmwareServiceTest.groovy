@@ -699,6 +699,23 @@ class HawkbitFirmwareServiceTest extends Specification implements ManagerContain
     result.securityToken() == "token"
   }
 
+  def "ensureTarget does not call hawkBit for an asset outside the hawkBit realm"() {
+    given:
+    def service = new HawkbitFirmwareService()
+    service.hawkbitRealm = "test-realm"
+    service.targets = Mock(HawkbitTargetsClient)
+    def asset = Mock(Asset)
+    asset.getId() >> CONTROLLER_ID
+    asset.getRealm() >> "other-realm"
+
+    when:
+    def result = service.ensureTarget(asset)
+
+    then:
+    0 * service.targets._
+    result == null
+  }
+
   def "ensureTarget creates and marks a missing target and returns its generated token"() {
     given:
     def service = new HawkbitFirmwareService()

@@ -337,10 +337,14 @@ public class HawkbitFirmwareService implements ContainerService {
    * OpenRemote. Safe to call from several threads for the same asset: calls in this manager are
    * serialized, and a target created by someone else in the meantime is treated as existing.
    *
-   * @return the target, or {@code null} if it exists but is not owned by OpenRemote, or if hawkBit
-   *     cannot be reached or refuses the request
+   * @return the target, or {@code null} if the asset is not in the hawkBit realm, if the target
+   *     exists but is not owned by OpenRemote, or if hawkBit cannot be reached or refuses the
+   *     request
    */
   public Target ensureTarget(Asset<?> asset) {
+    if (!isInHawkbitRealm(asset)) {
+      return null;
+    }
     String controllerId = asset.getId();
     synchronized (targetLocks[Math.floorMod(controllerId.hashCode(), targetLocks.length)]) {
       Target target;
@@ -522,7 +526,8 @@ public class HawkbitFirmwareService implements ContainerService {
 
   /**
    * Creates a hawkBit target for an asset. The security token is omitted so hawkBit can generate
-   * one.
+   * one. The target is not marked as owned by OpenRemote; use {@link #ensureTarget(Asset)} to get
+   * the target of a synchronized asset.
    */
   public Target createTarget(Asset<?> asset) {
     return createTarget(asset, null);
@@ -530,7 +535,8 @@ public class HawkbitFirmwareService implements ContainerService {
 
   /**
    * Creates a hawkBit target for an asset using an optional security token. If {@code
-   * securityToken} is {@code null}, hawkBit can generate one.
+   * securityToken} is {@code null}, hawkBit can generate one. The target is not marked as owned by
+   * OpenRemote; use {@link #ensureTarget(Asset)} to get the target of a synchronized asset.
    */
   public Target createTarget(Asset<?> asset, String securityToken) {
     if (!isInHawkbitRealm(asset)) {
@@ -567,7 +573,14 @@ public class HawkbitFirmwareService implements ContainerService {
     }
   }
 
-  /** Creates or updates a hawkBit target for an asset. */
+  /**
+   * Creates or updates a hawkBit target for an asset.
+   *
+   * @deprecated Use {@link #ensureTarget(Asset)} and the security token of the returned target.
+   *     This method can conflict with asset synchronization creating the same target, and a target
+   *     it creates is not marked as owned by OpenRemote, so it is never synchronized.
+   */
+  @Deprecated
   public Target createUpdateTarget(Asset<?> asset, String securityToken) {
     if (!isInHawkbitRealm(asset)) {
       return null;
