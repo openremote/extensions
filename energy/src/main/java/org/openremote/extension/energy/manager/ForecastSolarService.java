@@ -276,6 +276,13 @@ public class ForecastSolarService extends RouteBuilder implements ContainerServi
         ElectricityProducerSolarAsset assetPrevious =
             electricityProducerSolarAssetMap.get(asset.getId());
 
+        // Persistence and attribute events are dispatched independently, so storage can report the
+        // forecast as enabled before this service has registered the asset. The event that
+        // registers the asset loads the forecast.
+        if (assetPrevious == null) {
+          return;
+        }
+
         String valueStr = attributeEvent.getValue().toString();
         String valuePreviousStr =
             assetPrevious
