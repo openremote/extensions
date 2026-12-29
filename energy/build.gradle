@@ -3,6 +3,7 @@ plugins {
   id 'java-library'
   id 'maven-publish'
   id 'signing'
+  id 'openremote.manager-integration-tests'
 }
 
 base {
@@ -19,7 +20,12 @@ dependencies {
   testImplementation libs.openremote.test
 }
 
-test {}
+test {
+  // The energy services and Core's datapoint queries convert timestamps to local date-times in the
+  // JVM's default time zone. Tests that follow the current date would otherwise fail around
+  // daylight saving time transitions.
+  systemProperty 'user.timezone', 'UTC'
+}
 
 javadoc {
   failOnError = false
