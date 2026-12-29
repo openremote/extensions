@@ -33,6 +33,7 @@ import org.openremote.manager.asset.AssetProcessingService
 import org.openremote.manager.asset.AssetStorageService
 import org.openremote.manager.datapoint.AssetPredictedDatapointService
 import org.openremote.manager.setup.SetupService
+import org.openremote.model.PersistenceEvent
 import org.openremote.model.asset.Asset
 import org.openremote.model.attribute.AttributeEvent
 import org.openremote.model.attribute.AttributeRef
@@ -43,10 +44,32 @@ import spock.util.concurrent.PollingConditions
 
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledFuture
 
 import static org.openremote.extension.energy.manager.ForecastWindService.OR_OPEN_WEATHER_API_APP_ID
 
 class ForecastWindServiceTest extends Specification implements ManagerContainerTrait {
+
+  /**
+   * Records the assets whose persistence events the service has handled. Core dispatches these
+   * events asynchronously, so a creation that is handled after a later attribute event cancels
+   * the calculation which that attribute event started.
+   */
+  private static class TrackingForecastWindService extends ForecastWindService {
+    final Set<String> processedAssetIds = ConcurrentHashMap.newKeySet()
+
+    @Override
+    protected void processAssetChange(PersistenceEvent<ElectricityProducerWindAsset> persistenceEvent) {
+      super.processAssetChange(persistenceEvent)
+      processedAssetIds << persistenceEvent.entity.id
+    }
+
+    Map<String, ScheduledFuture<?>> getCalculationFutures() {
+      // Groovy cannot read a private superclass field through a subclass instance.
+      ForecastWindService.metaClass.getAttribute(this, "calculationFutures") as Map<String, ScheduledFuture<?>>
+    }
+  }
 
   private static void stubForecast(ClientRequestContext request) {
     if (request.uri.host != "api.openweathermap.org" || request.uri.path != "/data/2.5/onecall") {
@@ -79,15 +102,17 @@ class ForecastWindServiceTest extends Specification implements ManagerContainerT
       stubForecast(request)
     } as ClientRequestFilter)
 
+    def forecastWindService = new TrackingForecastWindService()
     def services = defaultServices().findAll {
       !(it instanceof EnergyOptimisationService) && !(it instanceof ForecastSolarService)
+    }.collect {
+      it instanceof ForecastWindService ? forecastWindService : it
     }
     def container = startContainer(config, services)
     def managerTestSetup = container.getService(SetupService.class).getTaskOfType(ManagerTestSetup.class)
     def assetStorageService = container.getService(AssetStorageService.class)
     def assetPredictedDatapointService = container.getService(AssetPredictedDatapointService.class)
     def assetProcessingService = container.getService(AssetProcessingService.class)
-    def forecastWindService = container.getService(ForecastWindService.class)
 
     expect: "a Future for calculation should exist and the asset should have filled in value for power and powerForecast"
     conditions.eventually {
@@ -146,8 +171,9 @@ class ForecastWindServiceTest extends Specification implements ManagerContainerT
     newWindAsset2.setIncludeForecastWindService(false)
     newWindAsset2 = assetStorageService.merge(newWindAsset2)
 
-    then: "the assetId shouldn't be present in the calculationFutures"
+    then: "the creation is handled and the assetId shouldn't be present in the calculationFutures"
     conditions.eventually {
+      assert forecastWindService.processedAssetIds.contains(newWindAsset2.getId())
       assert forecastWindService.calculationFutures.get(newWindAsset2.getId()) == null
     }
 
@@ -200,8 +226,9 @@ class ForecastWindServiceTest extends Specification implements ManagerContainerT
     newWindAsset3.setIncludeForecastWindService(true)
     newWindAsset3 = assetStorageService.merge(newWindAsset3)
 
-    then: "the assetId shouldn't be present in the calculationFutures"
+    then: "the creation is handled and the assetId shouldn't be present in the calculationFutures"
     conditions.eventually {
+      assert forecastWindService.processedAssetIds.contains(newWindAsset3.getId())
       assert forecastWindService.calculationFutures.get(newWindAsset3.getId()) == null
     }
 
