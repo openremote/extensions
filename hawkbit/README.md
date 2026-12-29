@@ -136,6 +136,8 @@ To synchronize an OpenRemote asset as a hawkBit target, add the MetaItem `firmwa
 
 When the asset is created or updated in the configured realm, the extension creates a hawkBit target using the OpenRemote asset ID as the hawkBit controller ID. The target security token remains in hawkBit and is not copied into the asset. Trusted provisioning integrations can retrieve it through the administrator-protected `firmware/target/{id}` endpoint.
 
+Provisioning code that runs inside the manager should call `HawkbitFirmwareService.ensureTarget(asset)` instead of creating the target itself. It returns the target including its security token, creating it first if asset synchronization has not done so yet, and is safe to call while the asset is being synchronized.
+
 Targets created through asset synchronization receive hawkBit target metadata `managedBy=openremote`. The `managedBy` key is reserved for this ownership marker and cannot be synchronized from an OpenRemote attribute. An existing hawkBit target without this marker (or with another value) is not automatically adopted or modified by asset synchronization.
 
 ### Firmware Metadata
